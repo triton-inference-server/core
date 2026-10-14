@@ -171,29 +171,32 @@ RateLimiter::UnregisterModel(const TritonModel* model)
   }
 }
 
+std::shared_ptr<RateLimiter::PayloadQueue>
+RateLimiter::LookupPayloadQueue(const TritonModel* model)
+{
+  std::lock_guard<std::mutex> lk(payload_queues_mu_);
+  auto it = payload_queues_.find(model);
+  if (it == payload_queues_.end()) {
+    return nullptr;
+  }
+  return it->second;
+}
+
 bool
 RateLimiter::WaitForConsumer(
-    const TritonModel* model, const TritonModelInstance* model_instance,
+    PayloadQueue* payload_queue, const TritonModelInstance* model_instance,
     const uint64_t wait_microseconds, std::stop_token stop_token)
 {
   std::shared_ptr<InstanceQueue> queue;
-  {
-    std::lock_guard<std::mutex> lk(payload_queues_mu_);
-    auto p_it = payload_queues_.find(model);
-    if (p_it == payload_queues_.end()) {
+  if (model_instance == nullptr) {
+    queue = payload_queue->queue_;
+  } else {
+    std::lock_guard<std::mutex> lk(payload_queue->mu_);
+    auto s_it = payload_queue->specific_queues_.find(model_instance);
+    if (s_it == payload_queue->specific_queues_.end()) {
       return false;
     }
-    auto* payload_queue = p_it->second.get();
-    if (model_instance == nullptr) {
-      queue = payload_queue->queue_;
-    } else {
-      std::lock_guard<std::mutex> lk(payload_queue->mu_);
-      auto s_it = payload_queue->specific_queues_.find(model_instance);
-      if (s_it == payload_queue->specific_queues_.end()) {
-        return false;
-      }
-      queue = s_it->second;
-    }
+    queue = s_it->second;
   }
   // 'queue' is a shared_ptr copy, so it stays alive for the wait even if the
   // instance or model is unregistered. Close() wakes the wait in that case.
@@ -207,19 +210,8 @@ RateLimiter::WaitForConsumer(
 
 int
 RateLimiter::WaitingConsumerCount(
-    const TritonModel* model, const TritonModelInstance* model_instance)
+    PayloadQueue* payload_queue, const TritonModelInstance* model_instance)
 {
-  PayloadQueue* payload_queue = nullptr;
-  {
-    std::lock_guard<std::mutex> lk(payload_queues_mu_);
-    if (payload_queues_.find(model) == payload_queues_.end()) {
-      LOG_ERROR << "Unable to find the payload queue for the model "
-                << model->Name();
-      return 0;
-    }
-    payload_queue = payload_queues_[model].get();
-  }
-
   if (model_instance == nullptr) {
     return payload_queue->queue_->WaitingConsumerCount();
   } else {
@@ -235,20 +227,22 @@ bool
 RateLimiter::PayloadSlotAvailable(
     const TritonModel* model, const TritonModelInstance* model_instance,
     const bool support_prefetching, const bool force_non_blocking,
-    const uint64_t wait_microseconds, std::stop_token stop_token)
+    const uint64_t wait_microseconds, std::stop_token stop_token,
+    PayloadQueue* payload_queue)
 {
+  // Shared reference: the queue must outlive any wait below, also when the
+  // caller passed no handle.
+  std::shared_ptr<PayloadQueue> owned_queue;
+  if (payload_queue == nullptr) {
+    owned_queue = LookupPayloadQueue(model);
+    if (owned_queue == nullptr) {
+      return false;
+    }
+    payload_queue = owned_queue.get();
+  }
+
   bool result;
   if (support_prefetching) {
-    // Shared reference: the queue must outlive this wait.
-    std::shared_ptr<PayloadQueue> payload_queue;
-    {
-      std::lock_guard<std::mutex> lk(payload_queues_mu_);
-      auto p_it = payload_queues_.find(model);
-      if (p_it == payload_queues_.end()) {
-        return false;
-      }
-      payload_queue = p_it->second;
-    }
     // The logic below sets cap on the number of payloads that
     // can be pre-fetched. For per-model batcher the cap is
     // twice the number of model instances. For per-instance
@@ -277,10 +271,10 @@ RateLimiter::PayloadSlotAvailable(
     }
   } else {
     if (force_non_blocking) {
-      result = (WaitingConsumerCount(model, model_instance) > 0);
+      result = (WaitingConsumerCount(payload_queue, model_instance) > 0);
     } else {
-      result =
-          WaitForConsumer(model, model_instance, wait_microseconds, stop_token);
+      result = WaitForConsumer(
+          payload_queue, model_instance, wait_microseconds, stop_token);
     }
   }
   return result;
@@ -288,22 +282,31 @@ RateLimiter::PayloadSlotAvailable(
 
 Status
 RateLimiter::EnqueuePayload(
-    const TritonModel* model, std::shared_ptr<Payload> payload)
+    const TritonModel* model, std::shared_ptr<Payload> payload,
+    PayloadQueue* payload_queue)
 {
   auto pinstance = payload->GetInstance();
-  PayloadQueue* payload_queue = nullptr;
-  {
-    std::lock_guard<std::mutex> lk(payload_queues_mu_);
-    if (payload_queues_.find(model) == payload_queues_.end()) {
-      return Status(
-          Status::Code::INTERNAL,
-          "Unable to find the payload queue for the model " + model->Name());
+  auto queue_not_found = [model]() {
+    return Status(
+        Status::Code::INTERNAL,
+        "Unable to find the payload queue for the model " +
+            (model ? model->Name() : std::string("<null>")));
+  };
+  std::shared_ptr<PayloadQueue> owned_queue;
+  if (payload_queue == nullptr) {
+    owned_queue = LookupPayloadQueue(model);
+    if (owned_queue == nullptr) {
+      return queue_not_found();
     }
-    payload_queue = payload_queues_[model].get();
+    payload_queue = owned_queue.get();
   }
 
   {
     std::lock_guard<std::mutex> lk(payload_queue->mu_);
+    // A borrowed handle can outlive the model's registration.
+    if (payload_queue->closed_) {
+      return queue_not_found();
+    }
     // Update the pending consumer counts to prevent additional
     // requests from getting enqueued.
     if (pinstance != nullptr) {
@@ -345,19 +348,19 @@ RateLimiter::EnqueuePayload(
 void
 RateLimiter::DequeuePayload(
     std::deque<TritonModelInstance*>& instances,
-    std::shared_ptr<Payload>* payload)
+    std::shared_ptr<Payload>* payload, PayloadQueue* payload_queue)
 {
   payload->reset();
-  PayloadQueue* payload_queue = nullptr;
-  auto model = instances[0]->Model();
-  {
-    std::lock_guard<std::mutex> lk(payload_queues_mu_);
-    if (payload_queues_.find(model) == payload_queues_.end()) {
+  std::shared_ptr<PayloadQueue> owned_queue;
+  if (payload_queue == nullptr) {
+    auto model = instances[0]->Model();
+    owned_queue = LookupPayloadQueue(model);
+    if (owned_queue == nullptr) {
       LOG_ERROR << "Unable to find the payload queue for the model "
                 << model->Name();
       return;
     }
-    payload_queue = payload_queues_[model].get();
+    payload_queue = owned_queue.get();
   }
 
   std::vector<std::shared_ptr<Payload>> merged_payloads;

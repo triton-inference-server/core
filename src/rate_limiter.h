@@ -44,6 +44,8 @@ namespace triton { namespace core {
 // Limits the rate at which requests are dispatched to the model instances
 class RateLimiter {
  public:
+  // Per-model payload queue; see LookupPayloadQueue().
+  struct PayloadQueue;
   using RateLimiterConfig = inference::ModelRateLimiter;
   using ResourceMap = std::map<int, std::map<std::string, size_t>>;
   enum RESOURCE_KIND_KEY {
@@ -107,18 +109,23 @@ class RateLimiter {
   /// enabled. Zero preserves the default behavior: check immediately when
   /// prefetching is enabled, otherwise wait indefinitely for a consumer.
   /// \param stop_token Cancels a bounded wait on scheduler shutdown.
-  /// \return slot availability in boolean. False if the model is unregistered.
+  /// \param payload_queue Optional borrowed handle, see LookupPayloadQueue().
+  /// \return slot availability in boolean. False if the model is unregistered
+  /// or has no registered payload queue.
   bool PayloadSlotAvailable(
       const TritonModel* model, const TritonModelInstance* model_instance,
       const bool support_prefetching, const bool force_non_blocking = false,
-      const uint64_t wait_microseconds = 0, std::stop_token stop_token = {});
+      const uint64_t wait_microseconds = 0, std::stop_token stop_token = {},
+      PayloadQueue* payload_queue = nullptr);
 
   /// Enqueues the payload to rate limiter for scheduling on the given model.
   /// \param model The pointer to TritonModel object to be removed.
   /// \param payload The shared pointer to the payload object.
+  /// \param payload_queue Optional borrowed handle, see LookupPayloadQueue().
   /// \return Status object indicating success or failure.
   Status EnqueuePayload(
-      const TritonModel* model, std::shared_ptr<Payload> payload);
+      const TritonModel* model, std::shared_ptr<Payload> payload,
+      PayloadQueue* payload_queue = nullptr);
 
   /// Returns the payload that has been scheduled for the given set of model
   /// instances. Note that this call is blocking and depends upon the
@@ -127,9 +134,21 @@ class RateLimiter {
   /// \param instance The pointers to TritonModelInstance objects whose
   /// payload is being requested.
   /// \param payload The shared pointer to the payload object.
+  /// \param payload_queue Optional borrowed handle, see LookupPayloadQueue().
   void DequeuePayload(
       std::deque<TritonModelInstance*>& instance,
-      std::shared_ptr<Payload>* payload);
+      std::shared_ptr<Payload>* payload, PayloadQueue* payload_queue = nullptr);
+
+  /// Returns the payload queue of the given model, or nullptr if the model has
+  /// no registered queue. Hot-path callers resolve it once and pass the raw
+  /// pointer as the optional trailing 'payload_queue' parameter of
+  /// EnqueuePayload/DequeuePayload/PayloadSlotAvailable to skip the global
+  /// map lookup. That parameter is a borrowed, non-owning handle: the caller
+  /// must keep the returned shared_ptr alive for as long as it passes the raw
+  /// pointer. When it is nullptr the callee resolves the queue itself.
+  /// \param model The pointer to TritonModel object to query for.
+  /// \return The shared payload queue, or nullptr.
+  std::shared_ptr<PayloadQueue> LookupPayloadQueue(const TritonModel* model);
 
   /// Returns a new payload object.
   /// \param op_type The operation type for the payload.
@@ -148,7 +167,6 @@ class RateLimiter {
  private:
   class ModelInstanceContext;
   class ModelContext;
-  struct PayloadQueue;
   using StandardReleaseFunc = std::function<void(ModelInstanceContext*)>;
   using StandardScheduleFunc = std::function<void(ModelInstanceContext*)>;
   using StandardStageFunc = std::function<void(ModelInstanceContext*)>;
@@ -303,12 +321,12 @@ class RateLimiter {
   // for the given instance(s) of the model. This implies that the
   // call will wait for an idle runner.
   bool WaitForConsumer(
-      const TritonModel* model, const TritonModelInstance* model_instance,
+      PayloadQueue* payload_queue, const TritonModelInstance* model_instance,
       const uint64_t wait_microseconds, std::stop_token stop_token);
   // Returns the number of consumers who have a pending dequeue request for
   // the given instance(s) of the model.
   int WaitingConsumerCount(
-      const TritonModel* model, const TritonModelInstance* model_instance);
+      PayloadQueue* payload_queue, const TritonModelInstance* model_instance);
 
   // Defers scheduling of the payload to the future. Rate Limiter will
   // schedule the payload execution based upon the resource availability/
@@ -364,6 +382,10 @@ class RateLimiter {
   std::vector<std::shared_ptr<Payload>> payload_bucket_;
   std::deque<std::shared_ptr<Payload>> payloads_in_use_;
 
+  // Defined in a public block because the forward declaration at the top of
+  // the class made it public and a member class keeps that access when
+  // defined ([class.access.spec]).
+ public:
   struct PayloadQueue {
     explicit PayloadQueue(size_t max_batch_size, uint64_t max_queue_delay_ns)
     {
@@ -379,6 +401,8 @@ class RateLimiter {
     // Set under 'mu_' on unregister; releases blocked slot waits.
     bool closed_ = false;
   };
+
+ private:
   // Shared: a blocked slot wait keeps its queue alive across unregistration.
   std::map<const TritonModel*, std::shared_ptr<PayloadQueue>> payload_queues_;
 };
