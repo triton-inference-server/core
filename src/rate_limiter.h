@@ -25,6 +25,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -395,11 +396,15 @@ class RateLimiter {
     std::shared_ptr<InstanceQueue> queue_;
     std::map<const TritonModelInstance*, std::shared_ptr<InstanceQueue>>
         specific_queues_;
+    // Mirrors specific_queues_.size(); readable without holding 'mu_' for
+    // advisory checks like the payload prefetch cap.
+    std::atomic<size_t> instance_count_{0};
     std::mutex mu_;
     std::condition_variable cv_;
     std::condition_variable slot_cv_;
-    // Set under 'mu_' on unregister; releases blocked slot waits.
-    bool closed_ = false;
+    // Set under 'mu_' on unregister; releases blocked slot waits. Atomic
+    // because the non-blocking slot probe reads it without 'mu_'.
+    std::atomic<bool> closed_{false};
   };
 
  private:
