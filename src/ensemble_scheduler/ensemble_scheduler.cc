@@ -338,7 +338,6 @@ class EnsembleContext {
       void* userp);
 
   using StepList = std::vector<std::unique_ptr<Step>>;
-  using VersionMap = std::unordered_map<int64_t, std::shared_ptr<Model>>;
 
   // Helper function to reshape the given tensor according to the
   // config shape and batching info and its actual shape and batching info.
@@ -419,8 +418,8 @@ class EnsembleContext {
   std::unordered_map<std::string, std::set<size_t>> pruned_tensor_to_step_;
   std::unordered_map<std::string, TensorData> tensor_data_;
 
-  // Handle to all models that may be used in the ensemble
-  std::unordered_map<ModelIdentifier, VersionMap> handles_;
+  // Keep the resolved versions alive until this request finishes.
+  std::shared_ptr<const EnsembleInfo::ModelHandles> handles_;
 
   // Request specific information that obtained from ensemble request and
   // should be applied to all internal requests
@@ -457,6 +456,26 @@ class EnsembleContext {
   triton::common::ThreadPool* const callback_pool_;
 };
 
+Status
+ResolveModelHandles(
+    InferenceServer* server, const EnsembleInfo& info,
+    std::shared_ptr<const EnsembleInfo::ModelHandles>* handles)
+{
+  auto resolved = std::make_shared<EnsembleInfo::ModelHandles>();
+  for (const auto& step : info.steps_) {
+    auto& versions = (*resolved)[step.model_id_];
+    if (versions.find(step.model_version_) != versions.end()) {
+      continue;
+    }
+    std::shared_ptr<Model> model;
+    RETURN_IF_ERROR(
+        server->GetModel(step.model_id_, step.model_version_, &model));
+    versions.emplace(step.model_version_, std::move(model));
+  }
+  *handles = std::move(resolved);
+  return Status::Success;
+}
+
 EnsembleContext::EnsembleContext(
     MetricModelReporter* metric_reporter,
     InferenceStatsAggregator* stats_aggregator, InferenceServer* is,
@@ -474,48 +493,14 @@ EnsembleContext::EnsembleContext(
 
   auto& lrequest = request_tracker_->Request();
 
-  // Hold model handles for the ensemble request's lifetime so composing
-  // models cannot unload mid-execution.
-  std::call_once(info_->cache_init_flag_, [this]() {
-    for (const auto& step_info : info_->steps_) {
-      auto& ver_map = info_->cached_handles_[step_info.model_id_];
-      if (ver_map.find(step_info.model_version_) != ver_map.end()) {
-        continue;
-      }
-      std::shared_ptr<Model> model = nullptr;
-      auto status =
-          is_->GetModel(step_info.model_id_, step_info.model_version_, &model);
-      if (!status.IsOk()) {
-        info_->cached_handles_.clear();
-        return;
-      }
-      ver_map.emplace(step_info.model_version_, std::move(model));
-    }
+  std::call_once(info_->cache_init_flag_, [this] {
+    ResolveModelHandles(is_, *info_, &info_->cached_handles_);
   });
-
-  if (!info_->cached_handles_.empty()) {
-    for (const auto& ver_map : info_->cached_handles_) {
-      handles_[ver_map.first] = ver_map.second;
-    }
-  } else {
-    for (const auto& step_info : info_->steps_) {
-      auto it = handles_.find(step_info.model_id_);
-      if (it == handles_.end()) {
-        it = handles_.emplace(std::make_pair(step_info.model_id_, VersionMap()))
-                 .first;
-      }
-      auto ver_it = it->second.find(step_info.model_version_);
-      if (ver_it == it->second.end()) {
-        std::shared_ptr<Model> model = nullptr;
-        ensemble_status_ = is_->GetModel(
-            step_info.model_id_, step_info.model_version_, &model);
-        if (!ensemble_status_.IsOk()) {
-          break;
-        }
-
-        it->second.emplace(std::make_pair(step_info.model_version_, model));
-      }
-    }
+  handles_ = info_->cached_handles_;
+  if (!handles_) {
+    // First-time lookup can fail while a dependency is unavailable. Preserve
+    // the per-request lookup and its error until the ensemble is reloaded.
+    ensemble_status_ = ResolveModelHandles(is_, *info_, &handles_);
   }
 
   // Prune ensemble first if not all outputs are requested
@@ -1046,8 +1031,7 @@ EnsembleContext::InitStep(
     std::unique_ptr<Step>* step)
 {
   const auto& istep = info_->steps_[step_idx];
-  auto& version_map = handles_[istep.model_id_];
-  auto& model = version_map[istep.model_version_];
+  const auto& model = handles_->at(istep.model_id_).at(istep.model_version_);
 
   const bool allow_batching = (model->Config().max_batch_size() > 0);
 
