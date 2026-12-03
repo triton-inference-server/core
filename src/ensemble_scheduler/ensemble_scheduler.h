@@ -79,6 +79,9 @@ class StepInflightRequestLimiter {
 };
 
 struct EnsembleInfo {
+  using ModelHandles = std::unordered_map<
+      ModelIdentifier, std::unordered_map<int64_t, std::shared_ptr<Model>>>;
+
   struct StepInfo {
     StepInfo(const ModelIdentifier& model_id, const int64_t model_version)
         : model_id_(model_id), model_version_(model_version)
@@ -127,9 +130,7 @@ struct EnsembleInfo {
   // Lazy-built on first request; InferenceServer::GetModel() is unavailable
   // during startup, which is when this scheduler is constructed.
   std::once_flag cache_init_flag_;
-  std::unordered_map<
-      ModelIdentifier, std::unordered_map<int64_t, std::shared_ptr<Model>>>
-      cached_handles_;
+  std::shared_ptr<const ModelHandles> cached_handles_;
 };
 
 // Scheduler that implements ensemble scheduling.
