@@ -474,25 +474,47 @@ EnsembleContext::EnsembleContext(
 
   auto& lrequest = request_tracker_->Request();
 
-  // Obtain model handles of all models in ensemble request such that
-  // they have the same lifetime as the ensemble request to avoid unloading
-  // while the ensemble is executing.
-  for (const auto& step_info : info_->steps_) {
-    auto it = handles_.find(step_info.model_id_);
-    if (it == handles_.end()) {
-      it = handles_.emplace(std::make_pair(step_info.model_id_, VersionMap()))
-               .first;
-    }
-    auto ver_it = it->second.find(step_info.model_version_);
-    if (ver_it == it->second.end()) {
-      std::shared_ptr<Model> model = nullptr;
-      ensemble_status_ =
-          is_->GetModel(step_info.model_id_, step_info.model_version_, &model);
-      if (!ensemble_status_.IsOk()) {
-        break;
+  // Hold model handles for the ensemble request's lifetime so composing
+  // models cannot unload mid-execution.
+  std::call_once(info_->cache_init_flag_, [this]() {
+    for (const auto& step_info : info_->steps_) {
+      auto& ver_map = info_->cached_handles_[step_info.model_id_];
+      if (ver_map.find(step_info.model_version_) != ver_map.end()) {
+        continue;
       }
+      std::shared_ptr<Model> model = nullptr;
+      auto status =
+          is_->GetModel(step_info.model_id_, step_info.model_version_, &model);
+      if (!status.IsOk()) {
+        info_->cached_handles_.clear();
+        return;
+      }
+      ver_map.emplace(step_info.model_version_, std::move(model));
+    }
+  });
 
-      it->second.emplace(std::make_pair(step_info.model_version_, model));
+  if (!info_->cached_handles_.empty()) {
+    for (const auto& ver_map : info_->cached_handles_) {
+      handles_[ver_map.first] = ver_map.second;
+    }
+  } else {
+    for (const auto& step_info : info_->steps_) {
+      auto it = handles_.find(step_info.model_id_);
+      if (it == handles_.end()) {
+        it = handles_.emplace(std::make_pair(step_info.model_id_, VersionMap()))
+                 .first;
+      }
+      auto ver_it = it->second.find(step_info.model_version_);
+      if (ver_it == it->second.end()) {
+        std::shared_ptr<Model> model = nullptr;
+        ensemble_status_ = is_->GetModel(
+            step_info.model_id_, step_info.model_version_, &model);
+        if (!ensemble_status_.IsOk()) {
+          break;
+        }
+
+        it->second.emplace(std::make_pair(step_info.model_version_, model));
+      }
     }
   }
 
@@ -1371,12 +1393,16 @@ EnsembleContext::CheckAndSetEnsembleOutput(
     tensor.data_->Data()->BufferAt(
         0, &content_size, &dst_memory_type, &dst_memory_type_id);
 
+    // Size from the total, not just the first buffer -- every buffer gets
+    // copied into this below.
+    const size_t total_content_size = tensor.data_->Data()->TotalByteSize();
+
     void* buffer;
     RETURN_IF_ERROR(output->AllocateDataBuffer(
-        &buffer, content_size, &dst_memory_type, &dst_memory_type_id));
+        &buffer, total_content_size, &dst_memory_type, &dst_memory_type_id));
 
     // Done with this output if 'expected_byte_size' is 0
-    if (content_size == 0) {
+    if (total_content_size == 0) {
       continue;
     } else if (buffer == nullptr) {
       return Status(
