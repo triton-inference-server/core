@@ -1,4 +1,4 @@
-# Copyright 2023-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -56,6 +56,17 @@ except ImportError:
     torch = None
 
 TEST_ROOT = os.path.abspath(os.path.dirname(__file__))
+
+
+def _getrefcount_overhead():
+    # sys.getrefcount() counts the reference held by its own argument, but
+    # Python 3.14 can pass a local variable as a borrowed reference, which
+    # removes that extra count. Measure it on a local instead of assuming 1.
+    probe = object()
+    return sys.getrefcount(probe) - 1
+
+
+GETREFCOUNT_OVERHEAD = _getrefcount_overhead()
 TEST_MODEL_DIR = os.path.abspath(os.path.join(TEST_ROOT, "test_api_models"))
 TEST_LOGS_DIR = os.path.abspath(os.path.join(TEST_ROOT, "test_api_logs"))
 
@@ -265,17 +276,19 @@ class TestTensor:
         with TestTensor.object_collector():
             owner = numpy.ones(2**27)
             owner_data = owner.ctypes.data
-            assert sys.getrefcount(owner) - 1 == 1, "Invalid Count"
+            assert sys.getrefcount(owner) - GETREFCOUNT_OVERHEAD == 1, "Invalid Count"
 
             tensor = tritonserver.Tensor.from_dlpack(owner)
-            assert sys.getrefcount(owner) - 1 == 2, "Invalid Count"
-            assert sys.getrefcount(tensor) - 1 == 1, "Invalid Count"
+            assert sys.getrefcount(owner) - GETREFCOUNT_OVERHEAD == 2, "Invalid Count"
+            assert sys.getrefcount(tensor) - GETREFCOUNT_OVERHEAD == 1, "Invalid Count"
             del owner
 
             numpy_array = numpy.from_dlpack(tensor)
             assert owner_data == numpy_array.ctypes.data
-            assert sys.getrefcount(tensor) - 1 == 2, "Invalid Count"
-            assert sys.getrefcount(numpy_array) - 1 == 1, "Invalid Count"
+            assert sys.getrefcount(tensor) - GETREFCOUNT_OVERHEAD == 2, "Invalid Count"
+            assert (
+                sys.getrefcount(numpy_array) - GETREFCOUNT_OVERHEAD == 1
+            ), "Invalid Count"
 
             tensor.shape = [2, 2**26]
 
