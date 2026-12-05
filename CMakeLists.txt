@@ -27,6 +27,7 @@
 cmake_minimum_required(VERSION 3.31.8)
 
 project(tritoncore LANGUAGES C CXX)
+# pr-bridge change-set test (TRI-2237); do not merge.
 
 # Control building of shared library vs. only headers and stub. By
 # default only the headers and library stub is built. Set
