@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent
+import copy
 import inspect
 import queue
 import threading
@@ -125,6 +126,9 @@ class InferenceResponse:
                 result.error = error
 
             name, version = response.model
+            # The caller's Model handle is shared with later requests: record the
+            # served name/version on a copy so the handle keeps its requested version.
+            result.model = copy.copy(result.model)
             result.model.name = name
             result.model.version = version
             result.request_id = response.id
