@@ -95,6 +95,7 @@ if(${TRITON_ENABLE_GPU})
     ../cache_manager.h
     ../cache_entry.cc
     ../cache_entry.h
+    ../infer_parameter.cc
     ../filesystem/api.cc
     ../filesystem/api.h
     ../shared_library.cc
@@ -447,6 +448,8 @@ if(${TRITON_ENABLE_METRICS})
     ../metric_family.h
     ../metrics.cc
     ../metrics.h
+    ../latency_histogram.cc
+    ../latency_histogram.h
     ../infer_parameter.cc
     ../infer_parameter.h
   )
@@ -512,6 +515,44 @@ if(${TRITON_ENABLE_METRICS})
 endif() # TRITON_ENABLE_METRICS
 
 #
+# Lock-free latency histogram. Does not link libtritonserver.
+#
+add_executable(
+  latency_histogram_test
+  latency_histogram_test.cc
+  ../latency_histogram.cc
+  ../latency_histogram.h
+)
+
+set_target_properties(
+  latency_histogram_test
+  PROPERTIES
+    SKIP_BUILD_RPATH TRUE
+    BUILD_WITH_INSTALL_RPATH TRUE
+    INSTALL_RPATH_USE_LINK_PATH FALSE
+    INSTALL_RPATH ""
+)
+
+target_include_directories(
+  latency_histogram_test
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${GTEST_INCLUDE_DIRS}
+)
+
+target_link_libraries(
+  latency_histogram_test
+  PRIVATE
+    GTest::gtest
+    GTest::gtest_main
+)
+
+install(
+  TARGETS latency_histogram_test
+  RUNTIME DESTINATION bin
+)
+
+#
 # Unit test for Model Repository Register API
 #
 add_executable(
@@ -552,13 +593,31 @@ install(
 )
 
 #
-# Unit test for InstanceQueue
+# InstanceQueue and payload-slot wait regression tests
 #
+set(INSTANCE_QUEUE_TEST_MODELS ${CMAKE_CURRENT_BINARY_DIR}/instance_queue_test_models)
+file(MAKE_DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/empty ${INSTANCE_QUEUE_TEST_MODELS}/test/1)
+add_library(payload_slot_test_backend SHARED instance_queue_test.cc)
+target_compile_definitions(payload_slot_test_backend PRIVATE TRITON_INSTANCE_QUEUE_TEST_BACKEND)
+target_include_directories(payload_slot_test_backend PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+set_target_properties(
+  payload_slot_test_backend
+  PROPERTIES
+    OUTPUT_NAME triton_test
+    LIBRARY_OUTPUT_DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/test
+)
+
+# libtritonserver does not export internal C++ symbols.
+set(INSTANCE_QUEUE_TEST_CORE_SOURCES ${SERVER_SRCS})
+list(TRANSFORM INSTANCE_QUEUE_TEST_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../")
 add_executable(
   instance_queue_test
   instance_queue_test.cc
-  ../instance_queue.cc
+  ${INSTANCE_QUEUE_TEST_CORE_SOURCES}
 )
+add_dependencies(instance_queue_test payload_slot_test_backend)
+target_compile_features(instance_queue_test PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_definitions(instance_queue_test PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 
 set_target_properties(
   instance_queue_test
@@ -572,27 +631,27 @@ set_target_properties(
 target_include_directories(
   instance_queue_test
   PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-    ${GTEST_INCLUDE_DIRS}
+    $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>
+)
+
+target_link_directories(
+  instance_queue_test
+  PRIVATE
+    $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
 )
 
 target_link_libraries(
   instance_queue_test
   PRIVATE
-    triton-common-error        # from repo-common
-    triton-common-logging      # from repo-common
-    triton-common-model-config # from repo-common
-    proto-library              # from repo-common
+    $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
     GTest::gtest
     GTest::gtest_main
-    protobuf::libprotobuf
 )
 
-install(
-  TARGETS instance_queue_test
-  RUNTIME DESTINATION bin
-)
+install(TARGETS instance_queue_test RUNTIME DESTINATION bin)
+install(TARGETS payload_slot_test_backend LIBRARY DESTINATION bin/instance_queue_test_models/test)
+install(DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/empty DESTINATION bin/instance_queue_test_models)
+install(DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/test/1 DESTINATION bin/instance_queue_test_models/test)
 
 #
 # Backend Output Detail Unittest
@@ -834,3 +893,43 @@ include(GoogleTest)
 gtest_add_tests(TARGET scheduler_regression_test
   SOURCES scheduler_regression_test.cc TEST_LIST scheduler_regression_tests)
 set_tests_properties(${scheduler_regression_tests} PROPERTIES TIMEOUT 30)
+
+#
+# Unit test for ensemble output buffer sizing
+#
+add_executable(
+  ensemble_output_buffer_test
+  ensemble_output_buffer_test.cc
+  )
+
+set_target_properties(
+  ensemble_output_buffer_test
+  PROPERTIES
+    SKIP_BUILD_RPATH TRUE
+    BUILD_WITH_INSTALL_RPATH TRUE
+    INSTALL_RPATH_USE_LINK_PATH FALSE
+    INSTALL_RPATH ""
+)
+
+target_include_directories(
+  ensemble_output_buffer_test
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${GTEST_INCLUDE_DIRS}
+)
+
+target_link_libraries(
+  ensemble_output_buffer_test
+  PRIVATE
+    triton-common-error # from repo-common
+    triton-core
+    GTest::gtest
+    GTest::gtest_main
+    GTest::gmock
+)
+
+install(
+  TARGETS ensemble_output_buffer_test
+  RUNTIME DESTINATION bin
+)

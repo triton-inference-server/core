@@ -1,4 +1,4 @@
-// Copyright 2021, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -25,6 +25,9 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #pragma once
 
+#include <chrono>
+#include <stop_token>
+
 #include "payload.h"
 
 namespace triton { namespace core {
@@ -47,7 +50,13 @@ class InstanceQueue {
 
   void IncrementConsumerCount();
   void DecrementConsumerCount();
+  // Blocks until a consumer is waiting. Returns false if the queue was closed.
   bool WaitForConsumer();
+  // Returns false on timeout, cancellation or if the queue was closed.
+  bool WaitForConsumer(
+      const std::chrono::microseconds& timeout,
+      std::stop_token stop_token = {});
+  // Wakes all waiters. Called before the queue is destroyed.
   void Close();
   int WaitingConsumerCount();
 

@@ -131,6 +131,7 @@ set(
   infer_response.cc
   infer_stats.cc
   infer_trace.cc
+  latency_histogram.cc
   instance_queue.cc
   label_provider.cc
   triton_memory.cc
@@ -178,6 +179,7 @@ set(
   infer_response.h
   infer_stats.h
   infer_trace.h
+  latency_histogram.h
   instance_queue.h
   label_provider.h
   triton_memory.h
@@ -211,14 +213,14 @@ if(${TRITON_ENABLE_GPU})
     SERVER_SRCS
     ${SERVER_SRCS}
     cuda_memory_manager.cc
-    cuda_block_manager.h
+    cuda_block_manager.cc
     model_config_cuda.cc
   )
   set(
     SERVER_HDRS
     ${SERVER_HDRS}
     cuda_memory_manager.h
-    cuda_block_manager.cc
+    cuda_block_manager.h
     model_config_cuda.h
   )
 endif() # TRITON_ENABLE_GPU
