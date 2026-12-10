@@ -212,11 +212,18 @@ RunRegression(const std::string& mode)
           limiter->GetPayload(Payload::Operation::INFER_RUN, nullptr));
       Require(limiter->EnqueuePayload(model.get(), held.back()));
     }
+    struct SlotCheck {
+      bool available;
+      std::chrono::steady_clock::time_point began;
+    };
     std::promise<void> started;
     auto waiter = std::async(std::launch::async, [&]() {
       started.set_value();
-      return limiter->PayloadSlotAvailable(
-          model.get(), nullptr, true, false, 5000000, {});
+      const auto began = std::chrono::steady_clock::now();
+      return SlotCheck{
+          limiter->PayloadSlotAvailable(
+              model.get(), nullptr, true, false, 5000000, {}),
+          began};
     });
     started.get_future().wait();
     Require(
@@ -229,7 +236,12 @@ RunRegression(const std::string& mode)
         waiter.wait_for(250ms) == std::future_status::ready,
         "Removal must release the blocked prefetch slot check");
     EXPECT_LT(std::chrono::steady_clock::now() - start, 250ms);
-    EXPECT_FALSE(waiter.get());
+    const auto check = waiter.get();
+    EXPECT_FALSE(check.available);
+    // A check that began after the removal returns at once and proves nothing.
+    if (check.began > start) {
+      GTEST_SKIP() << "The slot check began after the model was removed";
+    }
   } else if (mode == "prefetch-lookup") {
     // Must fail cleanly for a removed model.
     limiter->UnregisterModel(model.get());
