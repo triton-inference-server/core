@@ -163,6 +163,8 @@ RateLimiter::UnregisterModel(const TritonModel* model)
         for (auto& queue : p_it->second->specific_queues_) {
           queue.second->Close();
         }
+        p_it->second->closed_ = true;
+        p_it->second->slot_cv_.notify_all();
       }
       payload_queues_.erase(p_it);
     }
@@ -237,16 +239,21 @@ RateLimiter::PayloadSlotAvailable(
 {
   bool result;
   if (support_prefetching) {
-    PayloadQueue* payload_queue = nullptr;
+    // Shared reference: the queue must outlive this wait.
+    std::shared_ptr<PayloadQueue> payload_queue;
     {
       std::lock_guard<std::mutex> lk(payload_queues_mu_);
-      payload_queue = payload_queues_[model].get();
+      auto p_it = payload_queues_.find(model);
+      if (p_it == payload_queues_.end()) {
+        return false;
+      }
+      payload_queue = p_it->second;
     }
     // The logic below sets cap on the number of payloads that
     // can be pre-fetched. For per-model batcher the cap is
     // twice the number of model instances. For per-instance
     // batcher the cap is 2.
-    auto slot_available = [payload_queue, model_instance]() {
+    auto slot_available = [&payload_queue, model_instance]() {
       size_t multiplier = (model_instance == nullptr)
                               ? payload_queue->specific_queues_.size()
                               : 1;
@@ -259,12 +266,14 @@ RateLimiter::PayloadSlotAvailable(
       });
       std::unique_lock<std::mutex> lk(payload_queue->mu_);
       result = payload_queue->slot_cv_.wait_for(
-          lk, std::chrono::microseconds(wait_microseconds),
-          [&]() { return slot_available() || stop_token.stop_requested(); });
-      result &= !stop_token.stop_requested();
+          lk, std::chrono::microseconds(wait_microseconds), [&]() {
+            return payload_queue->closed_ || slot_available() ||
+                   stop_token.stop_requested();
+          });
+      result &= !payload_queue->closed_ && !stop_token.stop_requested();
     } else {
       std::lock_guard<std::mutex> lk(payload_queue->mu_);
-      result = slot_available();
+      result = !payload_queue->closed_ && slot_available();
     }
   } else {
     if (force_non_blocking) {
@@ -526,7 +535,7 @@ RateLimiter::InitializePayloadQueues(const TritonModelInstance* instance)
     if (payload_queues_.find(instance->Model()) == payload_queues_.end()) {
       payload_queues_.emplace(
           instance->Model(),
-          new PayloadQueue(
+          std::make_shared<PayloadQueue>(
               config.max_batch_size(), max_queue_delay_microseconds * 1000));
     }
     payload_queue = payload_queues_[instance->Model()].get();

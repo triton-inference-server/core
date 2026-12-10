@@ -204,6 +204,37 @@ RunRegression(const std::string& mode)
       }
       throw;
     }
+  } else if (mode == "prefetch-removal") {
+    // Fill the prefetch queue so a slot check blocks, then remove the model.
+    std::vector<std::shared_ptr<Payload>> held;
+    while (limiter->PayloadSlotAvailable(model.get(), nullptr, true, true)) {
+      held.push_back(
+          limiter->GetPayload(Payload::Operation::INFER_RUN, nullptr));
+      Require(limiter->EnqueuePayload(model.get(), held.back()));
+    }
+    std::promise<void> started;
+    auto waiter = std::async(std::launch::async, [&]() {
+      started.set_value();
+      return limiter->PayloadSlotAvailable(
+          model.get(), nullptr, true, false, 5000000, {});
+    });
+    started.get_future().wait();
+    Require(
+        waiter.wait_for(50ms) == std::future_status::timeout,
+        "Prefetch slot check must block before removal");
+    const auto start = std::chrono::steady_clock::now();
+    limiter->UnregisterModel(model.get());
+    // Far below the 5 s wait: the removal itself must release it.
+    Require(
+        waiter.wait_for(250ms) == std::future_status::ready,
+        "Removal must release the blocked prefetch slot check");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 250ms);
+    EXPECT_FALSE(waiter.get());
+  } else if (mode == "prefetch-lookup") {
+    // Must fail cleanly for a removed model.
+    limiter->UnregisterModel(model.get());
+    EXPECT_FALSE(
+        limiter->PayloadSlotAvailable(model.get(), nullptr, true, true));
   } else if ((mode == "instance-removal") || (mode == "model-removal")) {
     std::promise<void> started;
     auto waiter = std::async(std::launch::async, [&]() {
@@ -249,15 +280,27 @@ RunRegression(const std::string& mode)
         }
       }
     });
-    started.get_future().wait();
-    for (int i = 0; i < 2000; ++i) {
-      Require(limiter->RegisterModelInstance(extra.get(), {}));
-      Require(limiter->RegisterModelInstance(extra_two.get(), {}));
-      limiter->UnregisterModelInstance(extra.get());
-      limiter->UnregisterModelInstance(extra_two.get());
+    auto stop_reader = [&]() {
+      done.store(true);
+      if (reader.joinable()) {
+        reader.join();
+      }
+    };
+    try {
+      started.get_future().wait();
+      for (int i = 0; i < 2000; ++i) {
+        Require(limiter->RegisterModelInstance(extra.get(), {}));
+        Require(limiter->RegisterModelInstance(extra_two.get(), {}));
+        limiter->UnregisterModelInstance(extra.get());
+        limiter->UnregisterModelInstance(extra_two.get());
+      }
     }
-    done.store(true);
-    reader.join();
+    catch (...) {
+      // Join the reader so a failed check doesn't hit std::terminate.
+      stop_reader();
+      throw;
+    }
+    stop_reader();
     EXPECT_TRUE(
         limiter->PayloadSlotAvailable(model.get(), nullptr, true, true));
     EXPECT_FALSE(
@@ -288,6 +331,16 @@ TEST(SchedulerRegression, CapacityDuringInstanceChanges)
 TEST(SchedulerRegression, LookupDuringInstanceChanges)
 {
   RunRegression("lookup");
+}
+
+TEST(SchedulerRegression, PrefetchWaitDuringModelRemoval)
+{
+  RunRegression("prefetch-removal");
+}
+
+TEST(SchedulerRegression, PrefetchLookupAfterModelRemoval)
+{
+  RunRegression("prefetch-lookup");
 }
 
 }  // namespace
