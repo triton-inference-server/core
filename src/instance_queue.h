@@ -50,11 +50,14 @@ class InstanceQueue {
 
   void IncrementConsumerCount();
   void DecrementConsumerCount();
-  void WaitForConsumer();
-  // Returns false on timeout or cancellation.
+  // Blocks until a consumer is waiting. Returns false if the queue was closed.
+  bool WaitForConsumer();
+  // Returns false on timeout, cancellation or if the queue was closed.
   bool WaitForConsumer(
       const std::chrono::microseconds& timeout,
       std::stop_token stop_token = {});
+  // Wakes all waiters. Called before the queue is destroyed.
+  void Close();
   int WaitingConsumerCount();
 
  private:
@@ -66,6 +69,7 @@ class InstanceQueue {
   std::mutex mu_;
 
   int waiting_consumer_count_;
+  bool closed_;
   std::mutex waiting_consumer_mu_;
   std::condition_variable waiting_consumer_cv_;
 };

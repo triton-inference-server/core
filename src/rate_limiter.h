@@ -107,7 +107,7 @@ class RateLimiter {
   /// enabled. Zero preserves the default behavior: check immediately when
   /// prefetching is enabled, otherwise wait indefinitely for a consumer.
   /// \param stop_token Cancels a bounded wait on scheduler shutdown.
-  /// \return slot availability in boolean.
+  /// \return slot availability in boolean. False if the model is unregistered.
   bool PayloadSlotAvailable(
       const TritonModel* model, const TritonModelInstance* model_instance,
       const bool support_prefetching, const bool force_non_blocking = false,
@@ -367,16 +367,20 @@ class RateLimiter {
   struct PayloadQueue {
     explicit PayloadQueue(size_t max_batch_size, uint64_t max_queue_delay_ns)
     {
-      queue_.reset(new InstanceQueue(max_batch_size, max_queue_delay_ns));
+      queue_ =
+          std::make_shared<InstanceQueue>(max_batch_size, max_queue_delay_ns);
     }
-    std::unique_ptr<InstanceQueue> queue_;
-    std::map<const TritonModelInstance*, std::unique_ptr<InstanceQueue>>
+    std::shared_ptr<InstanceQueue> queue_;
+    std::map<const TritonModelInstance*, std::shared_ptr<InstanceQueue>>
         specific_queues_;
     std::mutex mu_;
     std::condition_variable cv_;
     std::condition_variable slot_cv_;
+    // Set under 'mu_' on unregister; releases blocked slot waits.
+    bool closed_ = false;
   };
-  std::map<const TritonModel*, std::unique_ptr<PayloadQueue>> payload_queues_;
+  // Shared: a blocked slot wait keeps its queue alive across unregistration.
+  std::map<const TritonModel*, std::shared_ptr<PayloadQueue>> payload_queues_;
 };
 
 }}  // namespace triton::core
