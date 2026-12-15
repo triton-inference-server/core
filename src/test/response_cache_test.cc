@@ -1239,6 +1239,66 @@ TEST_F(RequestResponseCacheTest, TestLocalCacheHashRequestMetadata)
   EXPECT_NE(hash({scale, other_scale}, {}), hash({other_scale, scale}, {}));
 }
 
+TEST_F(RequestResponseCacheTest, TestLocalCacheHashKeyFormat)
+{
+  auto cache = helpers::CreateLocalCache(1024);
+  ASSERT_NE(cache, nullptr);
+  std::string key;
+  helpers::CheckStatus(cache->Hash(*request0, &key));
+  ASSERT_EQ(key.size(), 64u);
+  EXPECT_EQ(key.find_first_not_of("0123456789abcdef"), std::string::npos);
+}
+
+TEST_F(RequestResponseCacheTest, TestLocalCacheHashFieldBoundaries)
+{
+  auto cache = helpers::CreateLocalCache(1024);
+  ASSERT_NE(cache, nullptr);
+  auto hash = [&](const std::deque<tc::InferenceParameter>& parameters,
+                  const std::vector<std::string>& outputs) {
+    tc::InferenceRequest request(nullptr, 1);
+    helpers::CheckStatus(request.SetParameters(parameters));
+    for (const auto& output : outputs) {
+      helpers::CheckStatus(request.AddOriginalRequestedOutput(output));
+    }
+    std::string key;
+    helpers::CheckStatus(cache->Hash(request, &key));
+    return key;
+  };
+
+  // Moving bytes between a parameter name and its value must change the key.
+  EXPECT_NE(
+      hash({tc::InferenceParameter("ab", "c")}, {}),
+      hash({tc::InferenceParameter("a", "bc")}, {}));
+  // Splitting one output name into two must change the key.
+  EXPECT_NE(hash({}, {"ab"}), hash({}, {"a", "b"}));
+  EXPECT_NE(hash({}, {"a", "bc"}), hash({}, {"ab", "c"}));
+}
+
+TEST_F(RequestResponseCacheTest, TestLocalCacheHashCollidingInputs)
+{
+  // Both inputs collided under the old 64-bit hash, so they must differ now.
+  auto cache = helpers::CreateLocalCache(1024);
+  ASSERT_NE(cache, nullptr);
+  auto hash = [&](const std::vector<uint8_t>& data) {
+    tc::InferenceRequest request(nullptr, 1);
+    tc::InferenceRequest::Input* input = nullptr;
+    helpers::CheckStatus(
+        request.AddOriginalInput("INPUT0", inference::TYPE_UINT8, {8}, &input));
+    helpers::CheckStatus(input->AppendData(
+        data.data(), data.size(), TRITONSERVER_MEMORY_CPU, 0));
+    helpers::CheckStatus(request.AddOriginalRequestedOutput("OUTPUT0"));
+    helpers::CheckStatus(request.PrepareForInference());
+    std::string key;
+    helpers::CheckStatus(cache->Hash(request, &key));
+    return key;
+  };
+
+  const std::vector<uint8_t> a{0x3c, 0xea, 0x12, 0x27, 0xbc, 0x26, 0xbf, 0x18};
+  const std::vector<uint8_t> b{0xd0, 0x0b, 0xfa, 0xc1, 0x39, 0xf5, 0x6f, 0xfa};
+  EXPECT_EQ(hash(a), hash(a));
+  EXPECT_NE(hash(a), hash(b));
+}
+
 TEST_F(RequestResponseCacheTest, TestLocalCacheParallelInsert)
 {
   // Set size 1200 to hold exactly 2x (400byte + metadata) responses, not 3x

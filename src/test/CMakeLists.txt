@@ -151,6 +151,7 @@ if(${TRITON_ENABLE_GPU})
       GTest::gtest
       GTest::gtest_main
       protobuf::libprotobuf
+      OpenSSL::Crypto
       ${CNMEM_LIBRARY}
       CUDA::cudart
   )

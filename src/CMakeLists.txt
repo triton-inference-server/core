@@ -67,6 +67,12 @@ find_package(Boost 1.78 REQUIRED COMPONENTS)
 message(STATUS "Using Boost ${Boost_VERSION}")
 
 #
+# OpenSSL (SHA-256 for response cache keys)
+#
+find_package(OpenSSL REQUIRED)
+message(STATUS "Using OpenSSL ${OPENSSL_VERSION}")
+
+#
 # Protobuf
 #
 set(protobuf_MODULE_COMPATIBLE TRUE CACHE BOOL "protobuf_MODULE_COMPATIBLE" FORCE)
@@ -453,6 +459,7 @@ target_link_libraries(
     triton-common-table-printer      # from repo-common
     protobuf::libprotobuf
     re2::re2
+    OpenSSL::Crypto
 )
 
 target_link_libraries(
