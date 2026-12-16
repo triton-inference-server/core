@@ -49,9 +49,12 @@ set_target_properties(
   PROPERTIES
     OUTPUT_NAME tritonserver_test
 )
+# PUBLIC to match the link libraries below: those are re-exported from
+# triton-core, so a consumer receives bare names such as 'numa' and needs the
+# search paths they were found through, TRITON_EXTRA_LIB_PATHS among them.
 target_link_directories(
   triton-core-test
-  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
+  PUBLIC $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
 )
 target_link_libraries(
   triton-core-test
