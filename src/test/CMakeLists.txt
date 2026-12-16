@@ -827,26 +827,29 @@ install(
   RUNTIME DESTINATION bin
 )
 
-# Internal C++ symbols are hidden by triton-core's export script. Compile the
-# same sources and reuse its build settings for the scheduler regression test.
-get_target_property(scheduler_test_sources triton-core SOURCES)
-get_target_property(scheduler_test_source_dir triton-core SOURCE_DIR)
-list(TRANSFORM scheduler_test_sources PREPEND "${scheduler_test_source_dir}/")
+# Internal C++ symbols are hidden by triton-core's export script, so link
+# 'triton-core-test' above: the same objects without the version script.
 add_executable(scheduler_regression_test EXCLUDE_FROM_ALL
-  scheduler_regression_test.cc ${scheduler_test_sources})
+  scheduler_regression_test.cc)
 target_compile_features(scheduler_regression_test
   PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
-target_compile_options(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>)
+# The test includes internal headers whose layout is guarded by TRITON_ENABLE_*.
+# Reuse triton-core's definitions and include directories so this translation
+# unit matches the objects it links against.
 target_compile_definitions(scheduler_regression_test
   PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 target_include_directories(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
-target_link_directories(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>)
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${GTEST_INCLUDE_DIRS}
+    $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
+# 'scheduler_test_backend' is linked, not merely depended on: the test calls
+# SchedulerTestWaitForBatchIncludes() directly, and the executable's copy
+# interposes for the backend the server dlopen's, so both share one state.
 target_link_libraries(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
-    GTest::gtest GTest::gtest_main scheduler_test_backend)
+  PRIVATE triton-core-test GTest::gtest GTest::gtest_main
+    scheduler_test_backend)
 
 set(scheduler_test_models "${CMAKE_CURRENT_BINARY_DIR}/scheduler_test_models")
 target_compile_definitions(scheduler_regression_test
