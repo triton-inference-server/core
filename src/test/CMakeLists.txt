@@ -32,56 +32,35 @@ cmake_minimum_required(VERSION 3.31.8)
 find_package(GTest REQUIRED)
 
 #
-# CudaMemoryManger
+# Test-only view of the server.
 #
-set(
-  CUDA_MEMORY_MANAGER_SRCS
-  ../cuda_block_manager.cc
-  ../cuda_memory_manager.cc
-  ../cuda_utils.cc
-  ../status.cc
+# Built from the same objects as libtritonserver.so but without a version
+# script, so every internal C++ symbol is visible to the unit tests. It is
+# built only when a test asks for it. The shipped library keeps exporting the
+# C API only; this library is installed next to it because the tests
+# themselves are installed and must be able to start.
+#
+add_library(
+  triton-core-test SHARED EXCLUDE_FROM_ALL
+  $<TARGET_OBJECTS:triton-core-objects>
+)
+set_target_properties(
+  triton-core-test
+  PROPERTIES
+    OUTPUT_NAME tritonserver_test
+)
+target_link_directories(
+  triton-core-test
+  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
+)
+target_link_libraries(
+  triton-core-test
+  PUBLIC $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
 )
 
-set(
-  CUDA_MEMORY_MANAGER_HDRS
-  ../cuda_block_manager.h
-  ../cuda_memory_manager.h
-  ../cuda_utils.h
-  ../status.h
-)
-
-#
-# PinnedMemoryManger
-#
-set(
-  PINNED_MEMORY_MANAGER_SRCS
-  ../cuda_utils.cc
-  ../numa_utils.cc
-  ../pinned_memory_manager.cc
-  ../status.cc
-)
-
-set(
-  PINNED_MEMORY_MANAGER_HDRS
-  ../cuda_utils.h
-  ../numa_utils.h
-  ../pinned_memory_manager.h
-  ../status.h
-)
-
-#
-# Memory
-#
-set(
-  MEMORY_SRCS
-  ../buffer_attributes.cc
-  ../triton_memory.cc
-)
-
-set(
-  MEMORY_HDRS
-  ../buffer_attributes.h
-  ../triton_memory.h
+install(
+  TARGETS triton-core-test
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 
 #
@@ -91,24 +70,6 @@ if(${TRITON_ENABLE_GPU})
   add_executable(
     response_cache_test
     response_cache_test.cc
-    ../cache_manager.cc
-    ../cache_manager.h
-    ../cache_entry.cc
-    ../cache_entry.h
-    ../infer_parameter.cc
-    ../filesystem/api.cc
-    ../filesystem/api.h
-    ../shared_library.cc
-    ../shared_library.h
-    ../status.cc
-    ../status.h
-    ../constants.h
-    ${MEMORY_SRCS}
-    ${CUDA_MEMORY_MANAGER_SRCS}
-    ${PINNED_MEMORY_MANAGER_SRCS}
-    ${MEMORY_HDRS}
-    ${CUDA_MEMORY_MANAGER_HDRS}
-    ${PINNED_MEMORY_MANAGER_HDRS}
   )
 
   set_target_properties(
@@ -147,10 +108,11 @@ if(${TRITON_ENABLE_GPU})
       triton-common-logging      # from repo-common
       triton-common-model-config # from repo-common
       proto-library              # from repo-common
-      triton-core
+      triton-core-test
       GTest::gtest
       GTest::gtest_main
       protobuf::libprotobuf
+      OpenSSL::Crypto
       ${CNMEM_LIBRARY}
       CUDA::cudart
   )
@@ -215,13 +177,6 @@ if(${TRITON_ENABLE_GPU})
   add_executable(
     memory_test
     memory_test.cc
-    ../constants.h
-    ${MEMORY_SRCS}
-    ${CUDA_MEMORY_MANAGER_SRCS}
-    ${PINNED_MEMORY_MANAGER_SRCS}
-    ${MEMORY_HDRS}
-    ${CUDA_MEMORY_MANAGER_HDRS}
-    ${PINNED_MEMORY_MANAGER_HDRS}
   )
 
   set_target_properties(
@@ -258,6 +213,7 @@ if(${TRITON_ENABLE_GPU})
       triton-common-error        # from repo-common
       triton-common-logging      # from repo-common
       proto-library              # from repo-common
+      triton-core-test
       GTest::gtest
       GTest::gtest_main
       protobuf::libprotobuf
@@ -285,8 +241,6 @@ if(${TRITON_ENABLE_GPU})
   add_executable(
     pinned_memory_manager_test
     pinned_memory_manager_test.cc
-    ${PINNED_MEMORY_MANAGER_SRCS}
-    ${PINNED_MEMORY_MANAGER_HDRS}
   )
 
   set_target_properties(
@@ -323,6 +277,7 @@ if(${TRITON_ENABLE_GPU})
       triton-common-error        # from repo-common
       triton-common-logging      # from repo-common
       proto-library              # from repo-common
+      triton-core-test
       GTest::gtest
       GTest::gtest_main
       protobuf::libprotobuf
@@ -387,15 +342,6 @@ install(
 add_executable(
   repo_agent_test
   repo_agent_test.cc
-  ../repo_agent.cc
-  ../status.cc
-  ../filesystem/api.cc
-  ../model_config_utils.cc
-  ../repo_agent.h
-  ../shared_library.h
-  ../status.h
-  ../filesystem/api.h
-  ../model_config_utils.h
 )
 
 set_target_properties(
@@ -424,6 +370,7 @@ target_link_libraries(
     triton-common-json         # from repo-common
     triton-common-logging      # from repo-common
     proto-library              # from repo-common
+    triton-core-test
     GTest::gtest
     GTest::gtest_main
     protobuf::libprotobuf
@@ -442,16 +389,6 @@ if(${TRITON_ENABLE_METRICS})
   add_executable(
     metrics_api_test
     metrics_api_test.cc
-    ${PINNED_MEMORY_MANAGER_SRCS}
-    ${PINNED_MEMORY_MANAGER_HDRS}
-    ../metric_family.cc
-    ../metric_family.h
-    ../metrics.cc
-    ../metrics.h
-    ../latency_histogram.cc
-    ../latency_histogram.h
-    ../infer_parameter.cc
-    ../infer_parameter.h
   )
 
   set_target_properties(
@@ -484,7 +421,7 @@ if(${TRITON_ENABLE_METRICS})
       triton-common-error   # from repo-common
       triton-common-logging # from repo-common
       proto-library         # from repo-common
-      triton-core
+      triton-core-test
       GTest::gtest
       GTest::gtest_main
       GTest::gmock
@@ -593,13 +530,31 @@ install(
 )
 
 #
-# Unit test for InstanceQueue
+# InstanceQueue and payload-slot wait regression tests
 #
+set(INSTANCE_QUEUE_TEST_MODELS ${CMAKE_CURRENT_BINARY_DIR}/instance_queue_test_models)
+file(MAKE_DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/empty ${INSTANCE_QUEUE_TEST_MODELS}/test/1)
+add_library(payload_slot_test_backend SHARED instance_queue_test.cc)
+target_compile_definitions(payload_slot_test_backend PRIVATE TRITON_INSTANCE_QUEUE_TEST_BACKEND)
+target_include_directories(payload_slot_test_backend PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+set_target_properties(
+  payload_slot_test_backend
+  PROPERTIES
+    OUTPUT_NAME triton_test
+    LIBRARY_OUTPUT_DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/test
+)
+
+# libtritonserver does not export internal C++ symbols.
+set(INSTANCE_QUEUE_TEST_CORE_SOURCES ${SERVER_SRCS})
+list(TRANSFORM INSTANCE_QUEUE_TEST_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../")
 add_executable(
   instance_queue_test
   instance_queue_test.cc
-  ../instance_queue.cc
+  ${INSTANCE_QUEUE_TEST_CORE_SOURCES}
 )
+add_dependencies(instance_queue_test payload_slot_test_backend)
+target_compile_features(instance_queue_test PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_definitions(instance_queue_test PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 
 set_target_properties(
   instance_queue_test
@@ -613,25 +568,63 @@ set_target_properties(
 target_include_directories(
   instance_queue_test
   PRIVATE
+    $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>
+)
+
+target_link_directories(
+  instance_queue_test
+  PRIVATE
+    $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
+)
+
+target_link_libraries(
+  instance_queue_test
+  PRIVATE
+    $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
+    GTest::gtest
+    GTest::gtest_main
+)
+
+install(TARGETS instance_queue_test RUNTIME DESTINATION bin)
+install(TARGETS payload_slot_test_backend LIBRARY DESTINATION bin/instance_queue_test_models/test)
+install(DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/empty DESTINATION bin/instance_queue_test_models)
+install(DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/test/1 DESTINATION bin/instance_queue_test_models/test)
+
+#
+# Unit test for Payload
+#
+add_executable(
+  payload_test
+  payload_test.cc
+)
+
+set_target_properties(
+  payload_test
+  PROPERTIES
+    SKIP_BUILD_RPATH TRUE
+    BUILD_WITH_INSTALL_RPATH TRUE
+    INSTALL_RPATH_USE_LINK_PATH FALSE
+    INSTALL_RPATH ""
+)
+
+target_include_directories(
+  payload_test
+  PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include
     ${GTEST_INCLUDE_DIRS}
 )
 
 target_link_libraries(
-  instance_queue_test
+  payload_test
   PRIVATE
-    triton-common-error        # from repo-common
-    triton-common-logging      # from repo-common
-    triton-common-model-config # from repo-common
-    proto-library              # from repo-common
+    triton-core-test
     GTest::gtest
     GTest::gtest_main
-    protobuf::libprotobuf
 )
 
 install(
-  TARGETS instance_queue_test
+  TARGETS payload_test
   RUNTIME DESTINATION bin
 )
 
@@ -762,9 +755,6 @@ if(${TRITON_ENABLE_GPU})
   add_executable(
     input_byte_size_test
     input_byte_size_test.cc
-    ../constants.h
-    ${CUDA_MEMORY_MANAGER_SRCS}
-    ${CUDA_MEMORY_MANAGER_HDRS}
   )
   target_include_directories(
     input_byte_size_test
@@ -790,7 +780,7 @@ if(${TRITON_ENABLE_GPU})
     PRIVATE
       dl
       triton-common-error        # from repo-common
-      triton-core
+      triton-core-test
       triton-common-logging      # from repo-common
       proto-library              # from repo-common
       GTest::gtest
@@ -816,7 +806,7 @@ else()
     input_byte_size_test
     PRIVATE
       triton-common-error # from repo-common
-      triton-core
+      triton-core-test
       GTest::gtest
       GTest::gtest_main
       GTest::gmock
@@ -836,6 +826,45 @@ install(
   TARGETS input_byte_size_test
   RUNTIME DESTINATION bin
 )
+
+# Internal C++ symbols are hidden by triton-core's export script. Compile the
+# same sources and reuse its build settings for the scheduler regression test.
+get_target_property(scheduler_test_sources triton-core SOURCES)
+get_target_property(scheduler_test_source_dir triton-core SOURCE_DIR)
+list(TRANSFORM scheduler_test_sources PREPEND "${scheduler_test_source_dir}/")
+add_executable(scheduler_regression_test EXCLUDE_FROM_ALL
+  scheduler_regression_test.cc ${scheduler_test_sources})
+target_compile_features(scheduler_regression_test
+  PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_options(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>)
+target_compile_definitions(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
+target_include_directories(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
+target_link_directories(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>)
+target_link_libraries(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
+    GTest::gtest GTest::gtest_main scheduler_test_backend)
+
+set(scheduler_test_models "${CMAKE_CURRENT_BINARY_DIR}/scheduler_test_models")
+target_compile_definitions(scheduler_regression_test
+  PRIVATE SCHEDULER_TEST_MODEL_REPOSITORY="${scheduler_test_models}")
+file(MAKE_DIRECTORY "${scheduler_test_models}/empty"
+  "${scheduler_test_models}/scheduler_test/1")
+add_library(scheduler_test_backend SHARED EXCLUDE_FROM_ALL scheduler_test_backend.cc)
+target_include_directories(scheduler_test_backend
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+set_target_properties(scheduler_test_backend PROPERTIES
+  OUTPUT_NAME triton_scheduler_test
+  LIBRARY_OUTPUT_DIRECTORY "${scheduler_test_models}/scheduler_test")
+
+enable_testing()
+include(GoogleTest)
+gtest_add_tests(TARGET scheduler_regression_test
+  SOURCES scheduler_regression_test.cc TEST_LIST scheduler_regression_tests)
+set_tests_properties(${scheduler_regression_tests} PROPERTIES TIMEOUT 30)
 
 #
 # Unit test for ensemble output buffer sizing

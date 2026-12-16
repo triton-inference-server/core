@@ -43,6 +43,8 @@
 
 namespace triton { namespace core {
 
+class CacheKeyHasher;
+
 //
 // Custom Allocators to copy directly between Cache buffers <-> Triton buffers
 // and avoid intermediate copies on Insert/Lookup.
@@ -124,10 +126,11 @@ class TritonCache {
   Status LoadCacheLibrary();
   Status InitializeCacheImpl();
   // Helper function to hash data buffers used by "input"
-  Status HashInputBuffers(const InferenceRequest::Input* input, size_t* seed);
+  Status HashInputBuffers(
+      const InferenceRequest::Input* input, CacheKeyHasher* hasher);
   // Helper function to hash each input in "request"
-  Status HashInputs(const InferenceRequest& request, size_t* seed);
-  void HashParameters(const InferenceRequest& request, size_t* seed);
+  Status HashInputs(const InferenceRequest& request, CacheKeyHasher* hasher);
+  void HashParameters(const InferenceRequest& request, CacheKeyHasher* hasher);
 
   // The name of the cache.
   const std::string name_;

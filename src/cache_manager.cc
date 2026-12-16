@@ -26,8 +26,10 @@
 
 #include "cache_manager.h"
 
+#include <openssl/evp.h>
+
 #include <algorithm>
-#include <boost/functional/hash.hpp>
+#include <cstdint>
 
 #include "cache_entry.h"
 #include "filesystem/api.h"
@@ -283,12 +285,86 @@ TritonCache::InitializeCacheImpl()
   return Status::Success;
 }
 
+namespace {
+
+// OpenSSL 3 repeats the algorithm lookup in EVP_sha256(), so fetch it once.
+const EVP_MD*
+Sha256()
+{
+#if OPENSSL_VERSION_MAJOR >= 3
+  static EVP_MD* const fetched = EVP_MD_fetch(nullptr, "SHA256", nullptr);
+  if (fetched != nullptr) {
+    return fetched;
+  }
+#endif
+  return EVP_sha256();
+}
+
+}  // namespace
+
+// A hit is served on the key alone, so the key must be collision resistant.
+class CacheKeyHasher {
+ public:
+  CacheKeyHasher() : ctx_(EVP_MD_CTX_new())
+  {
+    ok_ =
+        (ctx_ != nullptr) && (EVP_DigestInit_ex(ctx_, Sha256(), nullptr) == 1);
+  }
+  ~CacheKeyHasher() { EVP_MD_CTX_free(ctx_); }
+  CacheKeyHasher(const CacheKeyHasher&) = delete;
+  CacheKeyHasher& operator=(const CacheKeyHasher&) = delete;
+
+  void Update(const void* data, size_t byte_size)
+  {
+    if (ok_ && (byte_size > 0)) {
+      ok_ = (EVP_DigestUpdate(ctx_, data, byte_size) == 1);
+    }
+  }
+
+  void UpdateInt(uint64_t value)
+  {
+    unsigned char bytes[sizeof(value)];
+    for (size_t i = 0; i < sizeof(bytes); ++i) {
+      bytes[i] = static_cast<unsigned char>(value >> (8 * i));
+    }
+    Update(bytes, sizeof(bytes));
+  }
+
+  void UpdateString(const std::string& value)
+  {
+    UpdateInt(value.size());
+    Update(value.data(), value.size());
+  }
+
+  Status Finish(std::string* key)
+  {
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_size = 0;
+    if (!ok_ || (EVP_DigestFinal_ex(ctx_, digest, &digest_size) != 1)) {
+      return Status(
+          Status::Code::INTERNAL, "Failed to compute response cache key");
+    }
+    static const char kHex[] = "0123456789abcdef";
+    key->clear();
+    key->reserve(2 * digest_size);
+    for (unsigned int i = 0; i < digest_size; ++i) {
+      key->push_back(kHex[digest[i] >> 4]);
+      key->push_back(kHex[digest[i] & 0xf]);
+    }
+    return Status::Success;
+  }
+
+ private:
+  EVP_MD_CTX* ctx_;
+  bool ok_;
+};
+
 Status
 TritonCache::HashInputBuffers(
-    const InferenceRequest::Input* input, size_t* seed)
+    const InferenceRequest::Input* input, CacheKeyHasher* hasher)
 {
   // Delimit the tensor data independently of how it is split across buffers.
-  boost::hash_combine(*seed, input->Data()->TotalByteSize());
+  hasher->UpdateInt(input->Data()->TotalByteSize());
   // Iterate over each data buffer in input in case of non-contiguous memory
   for (size_t idx = 0; idx < input->DataBufferCount(); ++idx) {
     const void* src_buffer;
@@ -307,11 +383,7 @@ TritonCache::HashInputBuffers(
           "Only input buffers in CPU memory are allowed in cache currently");
     }
 
-    // Add each byte of input buffer chunk to hash
-    const unsigned char* tmp = static_cast<const unsigned char*>(src_buffer);
-    for (uint64_t byte = 0; byte < src_byte_size; byte++) {
-      boost::hash_combine(*seed, tmp[byte]);
-    }
+    hasher->Update(src_buffer, src_byte_size);
   }
 
   return Status::Success;
@@ -319,20 +391,20 @@ TritonCache::HashInputBuffers(
 
 
 Status
-TritonCache::HashInputs(const InferenceRequest& request, size_t* seed)
+TritonCache::HashInputs(const InferenceRequest& request, CacheKeyHasher* hasher)
 {
   const auto& inputs = request.ImmutableInputs();
-  boost::hash_combine(*seed, inputs.size());
-  auto hash_input = [this, seed](const InferenceRequest::Input* input) {
-    boost::hash_combine(*seed, input->Name());
-    boost::hash_combine(*seed, static_cast<int>(input->DType()));
+  hasher->UpdateInt(inputs.size());
+  auto hash_input = [this, hasher](const InferenceRequest::Input* input) {
+    hasher->UpdateString(input->Name());
+    hasher->UpdateInt(static_cast<uint64_t>(static_cast<int>(input->DType())));
     // OriginalShape includes the batch dimension, when present.
     const auto& shape = input->OriginalShape();
-    boost::hash_combine(*seed, shape.size());
+    hasher->UpdateInt(shape.size());
     for (const auto dim : shape) {
-      boost::hash_combine(*seed, dim);
+      hasher->UpdateInt(static_cast<uint64_t>(dim));
     }
-    return HashInputBuffers(input, seed);
+    return HashInputBuffers(input, hasher);
   };
   if (inputs.size() == 1) {
     return hash_input(inputs.begin()->second);
@@ -360,20 +432,18 @@ TritonCache::HashInputs(const InferenceRequest& request, size_t* seed)
 
 
 void
-TritonCache::HashParameters(const InferenceRequest& request, size_t* seed)
+TritonCache::HashParameters(
+    const InferenceRequest& request, CacheKeyHasher* hasher)
 {
   const auto& parameters = request.Parameters();
-  boost::hash_combine(*seed, parameters.size());
-  auto hash_parameter = [seed](const InferenceParameter& parameter) {
-    boost::hash_combine(*seed, parameter.Name());
-    boost::hash_combine(*seed, static_cast<int>(parameter.Type()));
+  hasher->UpdateInt(parameters.size());
+  auto hash_parameter = [hasher](const InferenceParameter& parameter) {
+    hasher->UpdateString(parameter.Name());
+    hasher->UpdateInt(
+        static_cast<uint64_t>(static_cast<int>(parameter.Type())));
     const auto byte_size = parameter.ValueByteSize();
-    boost::hash_combine(*seed, byte_size);
-    const auto* value =
-        static_cast<const unsigned char*>(parameter.ValuePointer());
-    for (uint64_t byte = 0; byte < byte_size; ++byte) {
-      boost::hash_combine(*seed, value[byte]);
-    }
+    hasher->UpdateInt(byte_size);
+    hasher->Update(parameter.ValuePointer(), byte_size);
   };
   // The common zero/one-parameter cases need no allocation or sorting.
   if (parameters.size() <= 1) {
@@ -403,23 +473,24 @@ TritonCache::HashParameters(const InferenceRequest& request, size_t* seed)
 Status
 TritonCache::Hash(const InferenceRequest& request, std::string* key)
 {
-  std::size_t seed = 0;
-  boost::hash_combine(seed, request.ModelNamespace());
+  CacheKeyHasher hasher;
+  // Version tag so a future change of the key layout cannot alias this one.
+  hasher.UpdateString("triton-response-cache-key-v2");
+  hasher.UpdateString(request.ModelNamespace());
   // Add request model name to hash
-  boost::hash_combine(seed, request.ModelName());
+  hasher.UpdateString(request.ModelName());
   // Add request model version to hash
-  boost::hash_combine(seed, request.ActualModelVersion());
-  RETURN_IF_ERROR(HashInputs(request, &seed));
-  HashParameters(request, &seed);
+  hasher.UpdateInt(static_cast<uint64_t>(request.ActualModelVersion()));
+  RETURN_IF_ERROR(HashInputs(request, &hasher));
+  HashParameters(request, &hasher);
   // The normalized output set is ordered and includes all model outputs when
   // the client does not explicitly request a subset.
   const auto& outputs = request.ImmutableRequestedOutputs();
-  boost::hash_combine(seed, outputs.size());
+  hasher.UpdateInt(outputs.size());
   for (const auto& output : outputs) {
-    boost::hash_combine(seed, output);
+    hasher.UpdateString(output);
   }
-  *key = std::to_string(seed);
-  return Status::Success;
+  return hasher.Finish(key);
 }
 
 Status
