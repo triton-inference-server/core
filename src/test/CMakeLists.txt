@@ -49,16 +49,18 @@ set_target_properties(
   PROPERTIES
     OUTPUT_NAME tritonserver_test
 )
-# PUBLIC to match the link libraries below: those are re-exported from
-# triton-core, so a consumer receives bare names such as 'numa' and needs the
-# search paths they were found through, TRITON_EXTRA_LIB_PATHS among them.
+# PUBLIC: several tests below link bare 'numa' themselves and need the search
+# paths it was found through, TRITON_EXTRA_LIB_PATHS among them. The libraries
+# stay PRIVATE: this is a shared library that resolves its own dependencies,
+# and the property scraped below holds core's PRIVATE entries too, so
+# re-exporting it would make every consumer link them again.
 target_link_directories(
   triton-core-test
   PUBLIC $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
 )
 target_link_libraries(
   triton-core-test
-  PUBLIC $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
+  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
 )
 
 install(
@@ -621,9 +623,13 @@ target_include_directories(
 target_link_libraries(
   payload_test
   PRIVATE
+    triton-common-error         # from repo-common
+    triton-common-model-config  # from repo-common
+    proto-library               # from repo-common
     triton-core-test
     GTest::gtest
     GTest::gtest_main
+    protobuf::libprotobuf
 )
 
 install(
@@ -851,7 +857,14 @@ target_include_directories(scheduler_regression_test
 # SchedulerTestWaitForBatchIncludes() directly, and the executable's copy
 # interposes for the backend the server dlopen's, so both share one state.
 target_link_libraries(scheduler_regression_test
-  PRIVATE triton-core-test GTest::gtest GTest::gtest_main
+  PRIVATE
+    triton-common-error         # from repo-common
+    triton-common-model-config  # from repo-common
+    proto-library               # from repo-common
+    triton-core-test
+    GTest::gtest
+    GTest::gtest_main
+    protobuf::libprotobuf
     scheduler_test_backend)
 
 set(scheduler_test_models "${CMAKE_CURRENT_BINARY_DIR}/scheduler_test_models")
