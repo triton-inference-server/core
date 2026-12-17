@@ -29,7 +29,22 @@ cmake_minimum_required(VERSION 3.31.8)
 #
 # Unit tests
 #
+# The targets below use imported targets from these packages directly. Find
+# them here rather than relying on the calls in ../CMakeLists.txt: those are
+# inherited only because this directory is added after them, which is not a
+# dependency this file declares anywhere. Repeat calls are cheap -- the result
+# is already in the cache. The signatures and the TRITON_ENABLE_* guards must
+# stay in step with ../CMakeLists.txt; an unguarded REQUIRED find here would
+# break the CPU-only build.
 find_package(GTest REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(Protobuf CONFIG REQUIRED)
+if(${TRITON_ENABLE_GPU})
+  find_package(CUDAToolkit REQUIRED)
+endif() # TRITON_ENABLE_GPU
+if(${TRITON_ENABLE_METRICS})
+  find_package(prometheus-cpp CONFIG REQUIRED)
+endif() # TRITON_ENABLE_METRICS
 
 #
 # Test-only view of the server.
