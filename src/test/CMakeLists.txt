@@ -29,13 +29,8 @@ cmake_minimum_required(VERSION 3.31.8)
 #
 # Unit tests
 #
-# The targets below use imported targets from these packages directly. Find
-# them here rather than relying on the calls in ../CMakeLists.txt: those are
-# inherited only because this directory is added after them, which is not a
-# dependency this file declares anywhere. Repeat calls are cheap -- the result
-# is already in the cache. The signatures and the TRITON_ENABLE_* guards must
-# stay in step with ../CMakeLists.txt; an unguarded REQUIRED find here would
-# break the CPU-only build.
+# Found here, not inherited from ../CMakeLists.txt. Guards must match it:
+# an unguarded REQUIRED find breaks the CPU-only build.
 find_package(GTest REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(Protobuf CONFIG REQUIRED)
@@ -64,11 +59,8 @@ set_target_properties(
   PROPERTIES
     OUTPUT_NAME tritonserver_test
 )
-# PUBLIC: several tests below link bare 'numa' themselves and need the search
-# paths it was found through, TRITON_EXTRA_LIB_PATHS among them. The libraries
-# stay PRIVATE: this is a shared library that resolves its own dependencies,
-# and the property scraped below holds core's PRIVATE entries too, so
-# re-exporting it would make every consumer link them again.
+# Directories PUBLIC: tests linking bare 'numa' need its search paths.
+# Libraries PRIVATE: the property below holds core's private entries too.
 target_link_directories(
   triton-core-test
   PUBLIC $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
@@ -857,11 +849,8 @@ add_executable(scheduler_regression_test EXCLUDE_FROM_ALL
   scheduler_regression_test.cc)
 target_compile_features(scheduler_regression_test
   PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
-# The test includes internal headers whose layout is guarded by TRITON_ENABLE_*.
-# Reuse triton-core's definitions and include directories so this translation
-# unit matches the objects it links against. Its options carry core's warning
-# flags (-Wall -Wextra -Werror); keep them so this test is held to the same
-# standard as the code it exercises.
+# Internal header layout is guarded by TRITON_ENABLE_*, so match core's
+# definitions, includes and warning flags.
 target_compile_options(scheduler_regression_test
   PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>)
 target_compile_definitions(scheduler_regression_test
@@ -872,9 +861,8 @@ target_include_directories(scheduler_regression_test
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include
     ${GTEST_INCLUDE_DIRS}
     $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
-# 'scheduler_test_backend' is linked, not merely depended on: the test calls
-# SchedulerTestWaitForBatchIncludes() directly, and the executable's copy
-# interposes for the backend the server dlopen's, so both share one state.
+# Linked, not merely depended on: the test calls into it directly and the
+# executable's copy interposes for the backend the server dlopen's.
 target_link_libraries(scheduler_regression_test
   PRIVATE
     triton-common-error         # from repo-common
