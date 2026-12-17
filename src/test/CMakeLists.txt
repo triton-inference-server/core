@@ -64,14 +64,18 @@ set_target_properties(
   PROPERTIES
     OUTPUT_NAME tritonserver_test
 )
-# Same settings as the shipped library: this is a shared library built from the
-# same objects, and it resolves its own dependencies. PRIVATE, so consumers do
-# not link core's dependencies again -- the tests below declare what they use.
+# PUBLIC: several tests below link bare 'numa' themselves and need the search
+# paths it was found through, TRITON_EXTRA_LIB_PATHS among them. The libraries
+# stay PRIVATE: this is a shared library that resolves its own dependencies,
+# and the property scraped below holds core's PRIVATE entries too, so
+# re-exporting it would make every consumer link them again.
+target_link_directories(
+  triton-core-test
+  PUBLIC $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
+)
 target_link_libraries(
   triton-core-test
-  PRIVATE
-    triton-core-build-settings
-    triton-core-link-settings
+  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
 )
 
 install(
@@ -138,13 +142,6 @@ if(${TRITON_ENABLE_GPU})
     PRIVATE
       dl
       numa
-  )
-
-  # Linked bare above, so this target needs the search paths numa was found
-  # through. Declared here rather than inherited from triton-core-test.
-  target_link_directories(
-    response_cache_test
-    PRIVATE ${TRITON_EXTRA_LIB_PATHS}
   )
 
   install(
@@ -251,13 +248,6 @@ if(${TRITON_ENABLE_GPU})
       numa
   )
 
-  # Linked bare above, so this target needs the search paths numa was found
-  # through. Declared here rather than inherited from triton-core-test.
-  target_link_directories(
-    memory_test
-    PRIVATE ${TRITON_EXTRA_LIB_PATHS}
-  )
-
   install(
     TARGETS memory_test
     RUNTIME DESTINATION bin
@@ -320,13 +310,6 @@ if(${TRITON_ENABLE_GPU})
     PRIVATE
       dl
       numa
-  )
-
-  # Linked bare above, so this target needs the search paths numa was found
-  # through. Declared here rather than inherited from triton-core-test.
-  target_link_directories(
-    pinned_memory_manager_test
-    PRIVATE ${TRITON_EXTRA_LIB_PATHS}
   )
 
   install(
@@ -482,13 +465,6 @@ if(${TRITON_ENABLE_METRICS})
       numa
   )
 
-  # Linked bare above, so this target needs the search paths numa was found
-  # through. Declared here rather than inherited from triton-core-test.
-  target_link_directories(
-    metrics_api_test
-    PRIVATE ${TRITON_EXTRA_LIB_PATHS}
-  )
-
   install(
     TARGETS metrics_api_test
     RUNTIME DESTINATION bin
@@ -588,17 +564,17 @@ set_target_properties(
     LIBRARY_OUTPUT_DIRECTORY ${INSTANCE_QUEUE_TEST_MODELS}/test
 )
 
-# Internal C++ symbols are hidden by triton-core's export script, so link
-# 'triton-core-test' above: the same objects without the version script.
+# libtritonserver does not export internal C++ symbols.
+set(INSTANCE_QUEUE_TEST_CORE_SOURCES ${SERVER_SRCS})
+list(TRANSFORM INSTANCE_QUEUE_TEST_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../")
 add_executable(
   instance_queue_test
   instance_queue_test.cc
+  ${INSTANCE_QUEUE_TEST_CORE_SOURCES}
 )
 add_dependencies(instance_queue_test payload_slot_test_backend)
-# The test includes internal headers whose layout is guarded by TRITON_ENABLE_*,
-# so this translation unit is compiled with the same settings as the objects it
-# links against. That also holds core's warning flags.
-target_link_libraries(instance_queue_test PRIVATE triton-core-build-settings)
+target_compile_features(instance_queue_test PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_definitions(instance_queue_test PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 
 set_target_properties(
   instance_queue_test
@@ -612,21 +588,21 @@ set_target_properties(
 target_include_directories(
   instance_queue_test
   PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-    ${GTEST_INCLUDE_DIRS}
+    $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>
+)
+
+target_link_directories(
+  instance_queue_test
+  PRIVATE
+    $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
 )
 
 target_link_libraries(
   instance_queue_test
   PRIVATE
-    triton-common-error         # from repo-common
-    triton-common-model-config  # from repo-common
-    proto-library               # from repo-common
-    triton-core-test
+    $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
     GTest::gtest
     GTest::gtest_main
-    protobuf::libprotobuf
 )
 
 install(TARGETS instance_queue_test RUNTIME DESTINATION bin)
@@ -879,17 +855,23 @@ install(
 # 'triton-core-test' above: the same objects without the version script.
 add_executable(scheduler_regression_test EXCLUDE_FROM_ALL
   scheduler_regression_test.cc)
-# The test includes internal headers whose layout is guarded by TRITON_ENABLE_*,
-# so this translation unit is compiled with the same settings as the objects it
-# links against. That also holds core's warning flags (-Wall -Wextra -Werror),
-# so the test is held to the same standard as the code it exercises.
-target_link_libraries(scheduler_regression_test
-  PRIVATE triton-core-build-settings)
+target_compile_features(scheduler_regression_test
+  PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+# The test includes internal headers whose layout is guarded by TRITON_ENABLE_*.
+# Reuse triton-core's definitions and include directories so this translation
+# unit matches the objects it links against. Its options carry core's warning
+# flags (-Wall -Wextra -Werror); keep them so this test is held to the same
+# standard as the code it exercises.
+target_compile_options(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>)
+target_compile_definitions(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 target_include_directories(scheduler_regression_test
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-    ${GTEST_INCLUDE_DIRS})
+    ${GTEST_INCLUDE_DIRS}
+    $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
 # 'scheduler_test_backend' is linked, not merely depended on: the test calls
 # SchedulerTestWaitForBatchIncludes() directly, and the executable's copy
 # interposes for the backend the server dlopen's, so both share one state.

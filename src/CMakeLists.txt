@@ -267,24 +267,10 @@ add_library(
   TritonCore::triton-core ALIAS triton-core
 )
 
-# The build settings below are declared on interface targets rather than on
-# 'triton-core', so that everything built from the same sources consumes them
-# by depending on a target instead of reading another target's properties.
-# Three consumers need them: 'triton-core-objects', which does the compiling;
-# 'triton-core', the shipped library; and 'triton-core-test' in src/test, the
-# same objects without the version script.
-#
-# They are split in two because the test executables need the compile settings
-# -- their translation units include internal headers whose layout depends on
-# TRITON_ENABLE_* -- but must not inherit core's link libraries, which they do
-# not use and would otherwise link needlessly.
-add_library(triton-core-build-settings INTERFACE)
-add_library(triton-core-link-settings INTERFACE)
-
-target_compile_features(triton-core-build-settings INTERFACE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_features(triton-core PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
 target_compile_options(
-  triton-core-build-settings
-  INTERFACE
+  triton-core
+  PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -Wno-error=maybe-uninitialized -Werror
 )
 set_target_properties(
@@ -306,8 +292,8 @@ set_target_properties(
 )
 
 target_include_directories(
-  triton-core-build-settings
-  INTERFACE
+  triton-core
+  PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${Boost_INCLUDE_DIRS}
@@ -315,27 +301,24 @@ target_include_directories(
 )
 
 if(${TRITON_ENABLE_GPU})
-  # cuda_block_manager.h includes cuda.h, so anything compiling core's headers
-  # needs this path, not just whatever links the runtime.
   target_include_directories(
-    triton-core-build-settings
-    INTERFACE
+    triton-core
+    PRIVATE
       ${CNMEM_PATH}/include
-      $<TARGET_PROPERTY:CUDA::cudart,INTERFACE_INCLUDE_DIRECTORIES>
   )
 endif() # TRITON_ENABLE_GPU
 
 if(${TRITON_ENABLE_METRICS})
   target_include_directories(
-    triton-core-build-settings
-    INTERFACE $<TARGET_PROPERTY:prometheus-cpp::core,INTERFACE_INCLUDE_DIRECTORIES>
+    triton-core
+    PRIVATE $<TARGET_PROPERTY:prometheus-cpp::core,INTERFACE_INCLUDE_DIRECTORIES>
   )
 endif() # TRITON_ENABLE_METRICS
 
 if(${TRITON_ENABLE_GCS})
   target_include_directories(
-    triton-core-build-settings
-    INTERFACE $<TARGET_PROPERTY:google-cloud-cpp::storage,INTERFACE_INCLUDE_DIRECTORIES>
+    triton-core
+    PRIVATE $<TARGET_PROPERTY:google-cloud-cpp::storage,INTERFACE_INCLUDE_DIRECTORIES>
   )
   set_source_files_properties(
     filesystem/api.cc
@@ -346,63 +329,63 @@ endif() # TRITON_ENABLE_GCS
 
 if(${TRITON_ENABLE_S3})
   target_include_directories(
-    triton-core-build-settings
-    INTERFACE $<TARGET_PROPERTY:aws-cpp-sdk-s3,INTERFACE_INCLUDE_DIRECTORIES>
+    triton-core
+    PRIVATE $<TARGET_PROPERTY:aws-cpp-sdk-s3,INTERFACE_INCLUDE_DIRECTORIES>
   )
 endif()
 
 if(${TRITON_ENABLE_AZURE_STORAGE})
   target_include_directories(
-    triton-core-build-settings
-    INTERFACE $<TARGET_PROPERTY:Azure::azure-storage-blobs,INTERFACE_INCLUDE_DIRECTORIES>
-    INTERFACE $<TARGET_PROPERTY:Azure::azure-identity,INTERFACE_INCLUDE_DIRECTORIES>
+    triton-core
+    PRIVATE $<TARGET_PROPERTY:Azure::azure-storage-blobs,INTERFACE_INCLUDE_DIRECTORIES>
+    PRIVATE $<TARGET_PROPERTY:Azure::azure-identity,INTERFACE_INCLUDE_DIRECTORIES>
   )
 endif() # TRITON_ENABLE_AZURE_STORAGE
 
 target_compile_definitions(
-  triton-core-build-settings
-  INTERFACE TRITON_VERSION="${TRITON_VERSION}"
+  triton-core
+  PRIVATE TRITON_VERSION="${TRITON_VERSION}"
 )
 
 if(${TRITON_ENABLE_NVTX})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_NVTX=1
+    triton-core
+    PRIVATE TRITON_ENABLE_NVTX=1
   )
 endif() # TRITON_ENABLE_NVTX
 
 if(${TRITON_ENABLE_TRACING})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_TRACING=1
+    triton-core
+    PRIVATE TRITON_ENABLE_TRACING=1
   )
 endif() # TRITON_ENABLE_TRACING
 
 if(${TRITON_ENABLE_LOGGING})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_LOGGING=1
+    triton-core
+    PRIVATE TRITON_ENABLE_LOGGING=1
   )
 endif() # TRITON_ENABLE_LOGGING
 
 if(${TRITON_ENABLE_STATS})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_STATS=1
+    triton-core
+    PRIVATE TRITON_ENABLE_STATS=1
   )
 endif() # TRITON_ENABLE_STATS
 
 if(${TRITON_ENABLE_GPU})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_GPU=1
-    INTERFACE TRITON_MIN_COMPUTE_CAPABILITY=${TRITON_MIN_COMPUTE_CAPABILITY}
+    triton-core
+    PRIVATE TRITON_ENABLE_GPU=1
+    PRIVATE TRITON_MIN_COMPUTE_CAPABILITY=${TRITON_MIN_COMPUTE_CAPABILITY}
   )
 
   if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "10.1")
     target_compile_definitions(
-      triton-core-build-settings
-      INTERFACE TRITON_ENABLE_CUDA_GRAPH=1
+      triton-core
+      PRIVATE TRITON_ENABLE_CUDA_GRAPH=1
     )
   else()
     message(WARNING "CUDA ${CUDAToolkit_VERSION} does not support CUDA graphs.")
@@ -411,79 +394,75 @@ endif() # TRITON_ENABLE_GPU
 
 if(${TRITON_ENABLE_MALI_GPU})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_MALI_GPU=1
+    triton-core
+    PRIVATE TRITON_ENABLE_MALI_GPU=1
   )
 endif() # TRITON_ENABLE_MALI_GPU
 
 if(${TRITON_ENABLE_METRICS})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_METRICS=1
+    triton-core
+    PRIVATE TRITON_ENABLE_METRICS=1
   )
 endif() # TRITON_ENABLE_METRICS
 
 if(${TRITON_ENABLE_METRICS_GPU})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_METRICS_GPU=1
+    triton-core
+    PRIVATE TRITON_ENABLE_METRICS_GPU=1
   )
 endif() # TRITON_ENABLE_METRICS_GPU
 
 if(${TRITON_ENABLE_METRICS_CPU})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_METRICS_CPU=1
+    triton-core
+    PRIVATE TRITON_ENABLE_METRICS_CPU=1
   )
 endif() # TRITON_ENABLE_METRICS_CPU
 
 if(${TRITON_ENABLE_GCS})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_GCS=1
+    triton-core
+    PRIVATE TRITON_ENABLE_GCS=1
   )
 endif() # TRITON_ENABLE_GCS
 
 if(${TRITON_ENABLE_AZURE_STORAGE})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_AZURE_STORAGE=1
+    triton-core
+    PRIVATE TRITON_ENABLE_AZURE_STORAGE=1
   )
 endif() # TRITON_ENABLE_AZURE_STORAGE
 
 if(${TRITON_ENABLE_S3})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_S3=1
+    triton-core
+    PRIVATE TRITON_ENABLE_S3=1
   )
 endif() # TRITON_ENABLE_S3
 
 if(${TRITON_ENABLE_ENSEMBLE})
   target_compile_definitions(
-    triton-core-build-settings
-    INTERFACE TRITON_ENABLE_ENSEMBLE=1
+    triton-core
+    PRIVATE TRITON_ENABLE_ENSEMBLE=1
   )
 endif() # TRITON_ENABLE_ENSEMBLE
 
-# 'triton-core-objects' does the compiling, so it needs both: the compile
-# settings, and the usage requirements of the libraries core links -- the
-# sources include headers that triton-common-error and proto-library carry on
-# their INTERFACE_INCLUDE_DIRECTORIES. An object library takes those usage
-# requirements without linking anything.
-target_link_libraries(
+# 'triton-core-objects' does the compiling, so it needs the settings that were
+# declared on 'triton-core' above.
+target_compile_features(
+  triton-core-objects PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_options(
   triton-core-objects
-  PRIVATE
-    triton-core-build-settings
-    triton-core-link-settings
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>
 )
-
-# The shipped library needs both: the compile settings for consistency with the
-# objects it is built from, and the link settings to resolve them.
-target_link_libraries(
-  triton-core
-  PRIVATE
-    triton-core-build-settings
-    triton-core-link-settings
+target_compile_definitions(
+  triton-core-objects
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>
+)
+target_include_directories(
+  triton-core-objects
+  PRIVATE $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>
 )
 
 # The sources include headers generated by proto-library. 'triton-core' got the
@@ -493,8 +472,8 @@ add_dependencies(triton-core-objects proto-library)
 
 FOREACH(p ${TRITON_EXTRA_LIB_PATHS})
   target_link_directories(
-    triton-core-link-settings
-    INTERFACE ${p}
+    triton-core
+    PRIVATE ${p}
   )
 ENDFOREACH(p)
 
@@ -504,8 +483,8 @@ find_package(Threads)
 find_package(re2 REQUIRED)
 
 target_link_libraries(
-  triton-core-link-settings
-  INTERFACE
+  triton-core
+  PRIVATE
     proto-library                    # from repo-common
     triton-common-async-work-queue   # from repo-common
     triton-common-thread-pool        # from repo-common
@@ -520,39 +499,39 @@ target_link_libraries(
 )
 
 target_link_libraries(
-  triton-core-link-settings
-  INTERFACE
+  triton-core
+  PRIVATE
     dl
     numa
 )
 
 if(${TRITON_ENABLE_METRICS})
   target_link_libraries(
-    triton-core-link-settings
-    INTERFACE prometheus-cpp::core
+    triton-core
+    PRIVATE prometheus-cpp::core
   )
 endif() # TRITON_ENABLE_METRICS
 
 if(${TRITON_ENABLE_GCS})
   target_link_libraries(
-    triton-core-link-settings
-    INTERFACE
+    triton-core
+    PRIVATE
       google-cloud-cpp::storage
   )
 endif() # TRITON_ENABLE_GCS
 
 if(${TRITON_ENABLE_S3})
   target_link_libraries(
-    triton-core-link-settings
-    INTERFACE
+    triton-core
+    PRIVATE
       aws-cpp-sdk-s3
   )
 endif() # TRITON_ENABLE_S3
 
 if(${TRITON_ENABLE_AZURE_STORAGE})
   target_link_libraries(
-    triton-core-link-settings
-    INTERFACE
+    triton-core
+    PRIVATE
       Azure::azure-storage-blobs
       Azure::azure-identity
   )
@@ -561,8 +540,8 @@ endif() # TRITON_ENABLE_AZURE_STORAGE
 if(${TRITON_ENABLE_GPU})
   find_library(CNMEM_LIBRARY NAMES cnmem PATHS ${CNMEM_PATH}/lib)
   target_link_libraries(
-    triton-core-link-settings
-    INTERFACE
+    triton-core
+    PRIVATE
       ${CNMEM_LIBRARY}
       CUDA::cudart
   )
@@ -571,15 +550,9 @@ endif() # TRITON_ENABLE_GPU
 if(${TRITON_ENABLE_METRICS_GPU})
   find_package(DCGM REQUIRED)
   target_link_libraries(
-    triton-core-link-settings
-    INTERFACE
+    triton-core
+    PRIVATE
       DCGM::dcgm
-  )
-  # metrics.h includes dcgm_agent.h, so anything compiling core's headers needs
-  # this path, not just whatever links the library.
-  target_include_directories(
-    triton-core-build-settings
-    INTERFACE $<TARGET_PROPERTY:DCGM::dcgm,INTERFACE_INCLUDE_DIRECTORIES>
   )
 endif() # TRITON_ENABLE_METRICS_GPU
 
