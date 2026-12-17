@@ -844,7 +844,11 @@ target_compile_features(scheduler_regression_test
   PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
 # The test includes internal headers whose layout is guarded by TRITON_ENABLE_*.
 # Reuse triton-core's definitions and include directories so this translation
-# unit matches the objects it links against.
+# unit matches the objects it links against. Its options carry core's warning
+# flags (-Wall -Wextra -Werror); keep them so this test is held to the same
+# standard as the code it exercises.
+target_compile_options(scheduler_regression_test
+  PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>)
 target_compile_definitions(scheduler_regression_test
   PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 target_include_directories(scheduler_regression_test
