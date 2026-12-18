@@ -1,4 +1,4 @@
-// Copyright 2020-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -29,6 +29,7 @@
 #include <functional>
 #include <mutex>
 #include <queue>
+#include <stop_token>
 #include <vector>
 
 #include "backend_model.h"
@@ -101,10 +102,16 @@ class RateLimiter {
   /// enabled.
   /// \param force_non_blocking When set true, function will not block for
   /// the availability of the slot.
-  /// \return slot availability in boolean.
+  /// \param wait_microseconds When non-zero and force_non_blocking is false,
+  /// wait up to this duration for a slot, including when prefetching is
+  /// enabled. Zero preserves the default behavior: check immediately when
+  /// prefetching is enabled, otherwise wait indefinitely for a consumer.
+  /// \param stop_token Cancels a bounded wait on scheduler shutdown.
+  /// \return slot availability in boolean. False if the model is unregistered.
   bool PayloadSlotAvailable(
       const TritonModel* model, const TritonModelInstance* model_instance,
-      const bool support_prefetching, const bool force_non_blocking = false);
+      const bool support_prefetching, const bool force_non_blocking = false,
+      const uint64_t wait_microseconds = 0, std::stop_token stop_token = {});
 
   /// Enqueues the payload to rate limiter for scheduling on the given model.
   /// \param model The pointer to TritonModel object to be removed.
@@ -295,8 +302,9 @@ class RateLimiter {
   // Should wait till a consumer registers a pending dequeue request
   // for the given instance(s) of the model. This implies that the
   // call will wait for an idle runner.
-  void WaitForConsumer(
-      const TritonModel* model, const TritonModelInstance* model_instance);
+  bool WaitForConsumer(
+      const TritonModel* model, const TritonModelInstance* model_instance,
+      const uint64_t wait_microseconds, std::stop_token stop_token);
   // Returns the number of consumers who have a pending dequeue request for
   // the given instance(s) of the model.
   int WaitingConsumerCount(
@@ -359,15 +367,20 @@ class RateLimiter {
   struct PayloadQueue {
     explicit PayloadQueue(size_t max_batch_size, uint64_t max_queue_delay_ns)
     {
-      queue_.reset(new InstanceQueue(max_batch_size, max_queue_delay_ns));
+      queue_ =
+          std::make_shared<InstanceQueue>(max_batch_size, max_queue_delay_ns);
     }
-    std::unique_ptr<InstanceQueue> queue_;
-    std::map<const TritonModelInstance*, std::unique_ptr<InstanceQueue>>
+    std::shared_ptr<InstanceQueue> queue_;
+    std::map<const TritonModelInstance*, std::shared_ptr<InstanceQueue>>
         specific_queues_;
     std::mutex mu_;
     std::condition_variable cv_;
+    std::condition_variable slot_cv_;
+    // Set under 'mu_' on unregister; releases blocked slot waits.
+    bool closed_ = false;
   };
-  std::map<const TritonModel*, std::unique_ptr<PayloadQueue>> payload_queues_;
+  // Shared: a blocked slot wait keeps its queue alive across unregistration.
+  std::map<const TritonModel*, std::shared_ptr<PayloadQueue>> payload_queues_;
 };
 
 }}  // namespace triton::core
