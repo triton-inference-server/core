@@ -25,6 +25,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -160,6 +161,35 @@ class DynamicBatchScheduler : public Scheduler {
   std::condition_variable cv_;
 
   std::shared_ptr<RateLimiter> rate_limiter_;
+
+  // Owning cache of the payload queue of 'model_', so the raw handle passed
+  // to the rate limiter stays valid for the scheduler's lifetime.
+  // 'payload_queue_' is the lock-free read side for the hot path and is
+  // published only after 'payload_queue_owner_' is set, both under
+  // 'payload_queue_mu_'.
+  std::mutex payload_queue_mu_;
+  std::shared_ptr<RateLimiter::PayloadQueue> payload_queue_owner_;
+  std::atomic<RateLimiter::PayloadQueue*> payload_queue_{nullptr};
+
+  // Returns the cached payload queue, resolving it on first use. May return
+  // nullptr if no instance has been registered yet.
+  RateLimiter::PayloadQueue* CachedPayloadQueue()
+  {
+    auto* pq = payload_queue_.load(std::memory_order_acquire);
+    if (pq != nullptr) {
+      return pq;
+    }
+    std::lock_guard<std::mutex> lk(payload_queue_mu_);
+    pq = payload_queue_.load(std::memory_order_relaxed);
+    if (pq == nullptr) {
+      payload_queue_owner_ = rate_limiter_->LookupPayloadQueue(model_);
+      pq = payload_queue_owner_.get();
+      if (pq != nullptr) {
+        payload_queue_.store(pq, std::memory_order_release);
+      }
+    }
+    return pq;
+  }
 
   std::shared_ptr<Payload> curr_payload_;
   bool payload_saturated_;

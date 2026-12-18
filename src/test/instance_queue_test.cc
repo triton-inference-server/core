@@ -39,6 +39,7 @@ TRITONBACKEND_ModelInstanceExecute(
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "dynamic_batch_scheduler.h"
@@ -219,6 +220,162 @@ TEST(InstanceQueueTest, ConsumerNotificationRacingWithTimedWaitIsNotLost)
         << "iteration " << i;
     EXPECT_TRUE(waiter.get());
   }
+}
+
+// SizeApprox() mirrors the queue depth without taking the queue lock; it
+// backs the advisory payload prefetch-cap probe. It must track Enqueue and
+// plain Dequeue exactly at quiescence.
+TEST(InstanceQueueTest, SizeApproxTracksEnqueueDequeue)
+{
+  constexpr size_t kMaxBatchSize = 8;
+  // Zero delay: payload merging disabled, dequeues pop exactly one payload.
+  InstanceQueue queue(kMaxBatchSize, 0 /* max_queue_delay_ns */);
+
+  EXPECT_EQ(queue.SizeApprox(), 0u);
+
+  constexpr int kCount = 5;
+  for (int i = 0; i < kCount; ++i) {
+    queue.Enqueue(MakeInferPayload());
+    EXPECT_EQ(queue.SizeApprox(), static_cast<size_t>(i + 1));
+    EXPECT_EQ(queue.SizeApprox(), queue.Size());
+  }
+
+  for (int i = kCount; i > 0; --i) {
+    std::shared_ptr<Payload> payload;
+    std::vector<std::shared_ptr<Payload> > merged_payloads;
+    queue.Dequeue(&payload, &merged_payloads);
+    EXPECT_TRUE(merged_payloads.empty());
+    EXPECT_EQ(queue.SizeApprox(), static_cast<size_t>(i - 1));
+    EXPECT_EQ(queue.SizeApprox(), queue.Size());
+  }
+}
+
+// A merging dequeue removes the primary payload plus every merged payload;
+// SizeApprox() must account for all of them, or the prefetch cap would
+// permanently believe the queue is fuller than it is and throttle the
+// batcher.
+TEST(InstanceQueueTest, SizeApproxTracksMergedDequeues)
+{
+  constexpr size_t kMaxBatchSize = 8;
+  constexpr uint64_t kMaxQueueDelayNs = 1000;  // merging enabled
+  constexpr int kBurst = 3;
+
+  InstanceQueue queue(kMaxBatchSize, kMaxQueueDelayNs);
+
+  for (int b = 0; b < kBurst; ++b) {
+    queue.Enqueue(MakeInferPayload());
+  }
+  ASSERT_EQ(queue.SizeApprox(), static_cast<size_t>(kBurst));
+
+  std::shared_ptr<Payload> payload;
+  std::vector<std::shared_ptr<Payload> > merged_payloads;
+  queue.Dequeue(&payload, &merged_payloads);
+
+  ASSERT_EQ(merged_payloads.size(), static_cast<size_t>(kBurst - 1));
+  EXPECT_EQ(queue.SizeApprox(), 0u);
+  EXPECT_EQ(queue.SizeApprox(), queue.Size());
+}
+
+// Runs the untimed WaitForConsumer() on its own thread. The destructor closes
+// the queue before joining, so a waiter that was never released fails the
+// test instead of hanging it.
+class ConsumerWaiter {
+ public:
+  explicit ConsumerWaiter(InstanceQueue* queue) : queue_(queue)
+  {
+    std::promise<void> started;
+    auto started_future = started.get_future();
+    thread_ = std::thread([this, &started]() {
+      started.set_value();
+      queue_->WaitForConsumer();
+      released_.set_value();
+    });
+    started_future.wait();
+    // The thread may not be parked yet; registering late only weakens a test
+    // into the immediate-return case, it cannot make one fail.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+
+  ~ConsumerWaiter()
+  {
+    queue_->Close();
+    thread_.join();
+  }
+
+  bool Released(std::chrono::milliseconds timeout)
+  {
+    return released_future_.wait_for(timeout) == std::future_status::ready;
+  }
+
+ private:
+  InstanceQueue* queue_;
+  std::promise<void> released_;
+  std::future<void> released_future_{released_.get_future()};
+  std::thread thread_;
+};
+
+// The consumer count is a lock-free atomic: increments and decrements must
+// balance exactly, including through negative values (EnqueuePayload
+// decrements before any consumer parks).
+TEST(InstanceQueueTest, ConsumerCountArithmetic)
+{
+  InstanceQueue queue(1 /* max_batch_size */, 0 /* max_queue_delay_ns */);
+
+  EXPECT_EQ(queue.WaitingConsumerCount(), 0);
+  queue.DecrementConsumerCount();
+  EXPECT_EQ(queue.WaitingConsumerCount(), -1);
+  queue.IncrementConsumerCount();
+  queue.IncrementConsumerCount();
+  EXPECT_EQ(queue.WaitingConsumerCount(), 1);
+}
+
+// WaitForConsumer() must return at once when a consumer is already counted;
+// no notification can be required.
+TEST(InstanceQueueTest, WaitForConsumerReturnsWhenConsumerPresent)
+{
+  InstanceQueue queue(1 /* max_batch_size */, 0 /* max_queue_delay_ns */);
+  queue.IncrementConsumerCount();
+
+  ConsumerWaiter waiter(&queue);
+  EXPECT_TRUE(waiter.Released(std::chrono::seconds(5)))
+      << "WaitForConsumer() blocked although a consumer was already counted";
+}
+
+// Missed-wakeup regression for the waiter registration: a blocked
+// WaitForConsumer() must be released by IncrementConsumerCount() from another
+// thread, although increments only notify while a waiter is registered.
+TEST(InstanceQueueTest, WaitForConsumerWokenByIncrement)
+{
+  InstanceQueue queue(1 /* max_batch_size */, 0 /* max_queue_delay_ns */);
+
+  ConsumerWaiter waiter(&queue);
+  queue.IncrementConsumerCount();
+  EXPECT_TRUE(waiter.Released(std::chrono::seconds(5)))
+      << "IncrementConsumerCount() failed to wake a blocked WaitForConsumer()";
+}
+
+// Several callers can be blocked at once. Each increment wakes one of them, and
+// the one still blocked after the first returned must be woken by the next
+// increment: waiter registration must be a counter, not a flag cleared by the
+// first caller to return.
+TEST(InstanceQueueTest, EveryBlockedWaiterIsEventuallyWoken)
+{
+  InstanceQueue queue(1 /* max_batch_size */, 0 /* max_queue_delay_ns */);
+
+  ConsumerWaiter first(&queue);
+  ConsumerWaiter second(&queue);
+
+  queue.IncrementConsumerCount();
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!first.Released(std::chrono::milliseconds(10)) &&
+         !second.Released(std::chrono::milliseconds(10)) &&
+         std::chrono::steady_clock::now() < deadline) {
+  }
+
+  queue.IncrementConsumerCount();
+  EXPECT_TRUE(first.Released(std::chrono::seconds(5)));
+  EXPECT_TRUE(second.Released(std::chrono::seconds(5)));
 }
 
 }  // namespace
