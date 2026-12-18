@@ -964,7 +964,7 @@ Metrics::InitializeDcgmMetrics()
                   << errorString(dcgmerr);
     } else {
       std::string pciBusId = gpu_attributes[i].identifiers.pciBusId;
-      pci_bus_id_to_dcgm_id[pciBusId] = i;
+      pci_bus_id_to_dcgm_id[pciBusId] = dcgm_gpu_ids[i];
       pci_bus_id_to_device_name[pciBusId] =
           std::string(gpu_attributes[i].identifiers.deviceName);
       std::map<std::string, std::string> gpu_labels;
@@ -1128,11 +1128,20 @@ Metrics::UUIDForCudaDevice(int cuda_device, std::string* uuid)
 #ifndef TRITON_ENABLE_METRICS_GPU
   return false;
 #else
+  if (!singleton->dcgm_metadata_.dcgm_initialized_ || cuda_device < 0) {
+    return false;
+  }
+
+  auto it = singleton->dcgm_metadata_.cuda_ids_to_dcgm_ids_.find(
+      static_cast<uint32_t>(cuda_device));
+  if (it == singleton->dcgm_metadata_.cuda_ids_to_dcgm_ids_.end()) {
+    return false;
+  }
 
   dcgmDeviceAttributes_t gpu_attributes;
   gpu_attributes.version = dcgmDeviceAttributes_version;
   dcgmReturn_t dcgmerr = dcgmGetDeviceAttributes(
-      singleton->dcgm_metadata_.dcgm_handle_, cuda_device, &gpu_attributes);
+      singleton->dcgm_metadata_.dcgm_handle_, it->second, &gpu_attributes);
   if (dcgmerr != DCGM_ST_OK) {
     LOG_ERROR << "Unable to get device UUID: " << errorString(dcgmerr);
     return false;
