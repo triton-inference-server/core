@@ -29,7 +29,17 @@ cmake_minimum_required(VERSION 3.31.8)
 #
 # Unit tests
 #
+# Found here, not inherited from ../CMakeLists.txt. Guards must match it:
+# an unguarded REQUIRED find breaks the CPU-only build.
 find_package(GTest REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(Protobuf CONFIG REQUIRED)
+if(${TRITON_ENABLE_GPU})
+  find_package(CUDAToolkit REQUIRED)
+endif() # TRITON_ENABLE_GPU
+if(${TRITON_ENABLE_METRICS})
+  find_package(prometheus-cpp CONFIG REQUIRED)
+endif() # TRITON_ENABLE_METRICS
 
 #
 # Test-only view of the server.
@@ -49,13 +59,15 @@ set_target_properties(
   PROPERTIES
     OUTPUT_NAME tritonserver_test
 )
+# Directories PUBLIC: tests linking bare 'numa' need its search paths.
+# Libraries PRIVATE: the property below holds core's private entries too.
 target_link_directories(
   triton-core-test
-  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
+  PUBLIC $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>
 )
 target_link_libraries(
   triton-core-test
-  PUBLIC $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
+  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
 )
 
 install(
@@ -618,9 +630,13 @@ target_include_directories(
 target_link_libraries(
   payload_test
   PRIVATE
+    triton-common-error         # from repo-common
+    triton-common-model-config  # from repo-common
+    proto-library               # from repo-common
     triton-core-test
     GTest::gtest
     GTest::gtest_main
+    protobuf::libprotobuf
 )
 
 install(
@@ -827,26 +843,36 @@ install(
   RUNTIME DESTINATION bin
 )
 
-# Internal C++ symbols are hidden by triton-core's export script. Compile the
-# same sources and reuse its build settings for the scheduler regression test.
-get_target_property(scheduler_test_sources triton-core SOURCES)
-get_target_property(scheduler_test_source_dir triton-core SOURCE_DIR)
-list(TRANSFORM scheduler_test_sources PREPEND "${scheduler_test_source_dir}/")
+# Internal C++ symbols are hidden by triton-core's export script, so link
+# 'triton-core-test' above: the same objects without the version script.
 add_executable(scheduler_regression_test EXCLUDE_FROM_ALL
-  scheduler_regression_test.cc ${scheduler_test_sources})
+  scheduler_regression_test.cc)
 target_compile_features(scheduler_regression_test
   PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+# Internal header layout is guarded by TRITON_ENABLE_*, so match core's
+# definitions, includes and warning flags.
 target_compile_options(scheduler_regression_test
   PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_OPTIONS>)
 target_compile_definitions(scheduler_regression_test
   PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
 target_include_directories(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
-target_link_directories(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_DIRECTORIES>)
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${GTEST_INCLUDE_DIRS}
+    $<TARGET_PROPERTY:triton-core,INCLUDE_DIRECTORIES>)
+# Linked, not merely depended on: the test calls into it directly and the
+# executable's copy interposes for the backend the server dlopen's.
 target_link_libraries(scheduler_regression_test
-  PRIVATE $<TARGET_PROPERTY:triton-core,LINK_LIBRARIES>
-    GTest::gtest GTest::gtest_main scheduler_test_backend)
+  PRIVATE
+    triton-common-error         # from repo-common
+    triton-common-model-config  # from repo-common
+    proto-library               # from repo-common
+    triton-core-test
+    GTest::gtest
+    GTest::gtest_main
+    protobuf::libprotobuf
+    scheduler_test_backend)
 
 set(scheduler_test_models "${CMAKE_CURRENT_BINARY_DIR}/scheduler_test_models")
 target_compile_definitions(scheduler_regression_test
