@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -104,6 +105,29 @@ RunRegression(const std::string& mode)
   Require(TritonModel::Create(
       &server, (models / "scheduler_test").string(), backend_config, {},
       ModelIdentifier("", "scheduler_test"), 1, config, true, &model));
+  if (mode == "shape-values") {
+    // Exercise the scheduler's content check without a TensorRT backend.
+    auto request = [&](const std::array<int32_t, 2>& values) {
+      auto req = std::make_unique<InferenceRequest>(model.get(), 1);
+      std::shared_ptr<InferenceRequest::Input> shape;
+      Require(req->AddOverrideInput(
+          "SHAPE", inference::TYPE_INT32, 0, {2}, &shape));
+      Require(shape->SetIsShapeTensor());
+      Require(shape->AppendData(
+          values.data(), values.size() * sizeof(int32_t),
+          TRITONSERVER_MEMORY_CPU, 0));
+      return req;
+    };
+    // The first integer contains a zero byte before the differing value.
+    const std::array<int32_t, 2> first{2, 2}, same{2, 2}, different{2, 4};
+    auto reference = request(first);
+    RequiredEqualInputs inputs;
+    Require(inputs.Initialize(reference, {{"SHAPE", true}}, false));
+    EXPECT_TRUE(inputs.HasEqualInputs(request(same)));
+    EXPECT_FALSE(inputs.HasEqualInputs(request(different)));
+    return;
+  }
+
   auto create = [&](const std::string& name) {
     std::shared_ptr<TritonModelInstance> instance;
     Require(TritonModelInstance::CreateInstance(
@@ -323,6 +347,11 @@ RunRegression(const std::string& mode)
 TEST(SchedulerRegression, AccountingAfterRejections)
 {
   RunRegression("accounting");
+}
+
+TEST(SchedulerRegression, ShapeTensorValuesAfterZeroByte)
+{
+  RunRegression("shape-values");
 }
 
 TEST(SchedulerRegression, BlockingWaitDuringInstanceRemoval)
