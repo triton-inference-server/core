@@ -1,4 +1,4 @@
-// Copyright 2020-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -184,11 +184,11 @@ PriorityQueue::PolicyQueue::Enqueue(std::unique_ptr<InferenceRequest>& request)
     }
   }
   if (timeout_us != 0) {
-    timeout_timestamp_ns_.emplace_back(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count() +
-        timeout_us * 1000);
+    const auto deadline = CaptureTimeNs() + timeout_us * 1000;
+    timeout_timestamp_ns_.emplace_back(deadline);
+    if ((earliest_timeout_ns_ == 0) || (deadline < earliest_timeout_ns_)) {
+      earliest_timeout_ns_ = deadline;
+    }
   } else {
     timeout_timestamp_ns_.emplace_back(0);
   }
@@ -276,30 +276,49 @@ PriorityQueue::PolicyQueue::ApplyPolicy(
 }
 
 size_t
-PriorityQueue::PolicyQueue::RejectTimeoutRequests()
+PriorityQueue::PolicyQueue::RemoveSkippedRequests(bool check_cancelled)
 {
-  if (timeout_action_ != inference::ModelQueuePolicy::REJECT) {
+  const bool can_reject =
+      (timeout_action_ == inference::ModelQueuePolicy::REJECT) &&
+      (earliest_timeout_ns_ != 0);
+  const uint64_t now = can_reject ? CaptureTimeNs() : 0;
+  if (!check_cancelled && (now <= earliest_timeout_ns_)) {
     return 0;
   }
-
-  size_t rejected_count = 0;
-  uint64_t now_nanoseconds =
-      std::chrono::duration_cast<std::chrono::nanoseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count();
-  size_t idx = 0;
-  while (idx < queue_.size()) {
-    if (timeout_timestamp_ns_[idx] != 0 &&
-        now_nanoseconds > timeout_timestamp_ns_[idx]) {
-      rejected_count++;
-      rejected_queue_.emplace_back(std::move(queue_[idx]));
-      queue_.erase(queue_.begin() + idx);
-      timeout_timestamp_ns_.erase(timeout_timestamp_ns_.begin() + idx);
-    } else {
-      idx++;
+  earliest_timeout_ns_ = 0;
+  size_t removed_batch_size = 0;
+  // Compact in one pass, keeping each live request with its deadline.
+  auto compact = [&](auto& requests, bool delayed) {
+    size_t keep = 0;
+    for (size_t idx = 0; idx < requests.size(); ++idx) {
+      auto& request = requests[idx];
+      const auto deadline = delayed ? 0 : timeout_timestamp_ns_[idx];
+      const auto& factory = request->ResponseFactory();
+      const bool cancelled = factory && factory->IsCancelled();
+      if (cancelled || ((deadline != 0) && (now > deadline))) {
+        removed_batch_size += std::max(1U, request->BatchSize());
+        auto& skipped = cancelled ? cancelled_queue_ : rejected_queue_;
+        skipped.emplace_back(std::move(request));
+      } else {
+        if ((deadline != 0) && ((earliest_timeout_ns_ == 0) ||
+                                (deadline < earliest_timeout_ns_))) {
+          earliest_timeout_ns_ = deadline;
+        }
+        if (keep != idx) {
+          requests[keep] = std::move(request);
+          if (!delayed) {
+            timeout_timestamp_ns_[keep] = deadline;
+          }
+        }
+        ++keep;
+      }
     }
-  }
-  return rejected_count;
+    requests.resize(keep);
+  };
+  compact(queue_, false);
+  timeout_timestamp_ns_.resize(queue_.size());
+  compact(delayed_queue_, true);
+  return removed_batch_size;
 }
 
 void
@@ -384,9 +403,13 @@ PriorityQueue::Enqueue(
 {
   // Get corresponding PolicyQueue if it exists, otherwise insert it
   // via emplace with the default policy
-  auto it = queues_.insert(std::make_pair(priority_level, default_policy_));
+  auto it = queues_.try_emplace(priority_level, default_policy_);
+  const auto& factory = request->ResponseFactory();
   auto status = it.first->second.Enqueue(request);
   if (status.IsOk()) {
+    if (factory) {
+      factory->SetQueueCancellationSignal(cancellation_pending_);
+    }
     size_++;
     front_priority_level_ = std::min(front_priority_level_, priority_level);
     // Invalidate the pending batch cursor if the enqueued item is placed
@@ -423,16 +446,22 @@ PriorityQueue::Dequeue(std::unique_ptr<InferenceRequest>* request)
   return Status(Status::Code::UNAVAILABLE, "dequeue on empty queue");
 }
 
-void
-PriorityQueue::RejectTimeoutRequests()
+size_t
+PriorityQueue::RemoveSkippedRequests()
 {
-  for (auto it = queues_.begin(); it != queues_.end(); it++) {
-    size_t rejected_count = it->second.RejectTimeoutRequests();
-    size_ -= rejected_count;
-    if (rejected_count > 0 && it->first == pending_cursor_.curr_it_->first) {
-      pending_cursor_.valid_ = false;
-    }
+  // Clear before scanning so cancellations during the scan remain visible.
+  const bool check_cancelled = cancellation_pending_->exchange(false);
+  size_t removed_batch_size = 0;
+  for (auto& entry : queues_) {
+    auto& queue = entry.second;
+    const auto before = queue.Size();
+    removed_batch_size += queue.RemoveSkippedRequests(check_cancelled);
+    size_ -= before - queue.Size();
   }
+  if (removed_batch_size != 0) {
+    pending_cursor_.valid_ = false;
+  }
+  return removed_batch_size;
 }
 
 void

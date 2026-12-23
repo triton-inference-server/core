@@ -25,8 +25,10 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -77,7 +79,23 @@ class InferenceResponseFactory {
 #endif  // TRITON_ENABLE_METRICS
   }
 
-  void Cancel() { is_cancelled_ = true; }
+  void Cancel()
+  {
+    is_cancelled_ = true;
+    if (auto pending = queue_cancellation_.load()) {
+      *pending = true;
+    }
+  }
+
+  void SetQueueCancellationSignal(
+      const std::shared_ptr<std::atomic<bool>>& pending)
+  {
+    // Publish before checking so a racing Cancel() cannot miss both stores.
+    queue_cancellation_.store(pending);
+    if (IsCancelled()) {
+      *pending = true;
+    }
+  }
 
   bool IsCancelled() { return is_cancelled_; }
 
@@ -142,6 +160,8 @@ class InferenceResponseFactory {
       response_delegator_;
 
   std::atomic<bool> is_cancelled_;
+  // A response factory can outlive the scheduler. Retain only its hint.
+  std::atomic<std::shared_ptr<std::atomic<bool>>> queue_cancellation_;
 
 #ifdef TRITON_ENABLE_METRICS
   // Total number of responses sent created by this response factory.

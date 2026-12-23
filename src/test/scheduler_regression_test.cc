@@ -116,7 +116,9 @@ RunRegression(const std::string& mode)
   auto limiter = server.GetRateLimiter();
   Require(limiter->RegisterModelInstance(primary.get(), {}));
 
-  if (mode == "accounting") {
+  if ((mode == "accounting") || (mode == "cancel") || (mode == "sweep")) {
+    ResponseAllocator allocator(nullptr, nullptr, nullptr);
+    std::promise<void> released;
     const std::array<float, 8> data{};
     inference::ModelDynamicBatching batching;
     batching.add_preferred_batch_size(8);
@@ -145,6 +147,70 @@ RunRegression(const std::string& mode)
         return payload;
       });
     };
+
+    if (mode == "sweep") {
+      inference::ModelQueuePolicy policy;
+      policy.set_default_timeout_microseconds(60000000);
+      policy.set_allow_timeout_override(true);
+      PriorityQueue queue(policy, 0, {});
+      auto first = request(1);
+      auto cancelled = request(2);
+      auto expired = request(3);
+      auto factory = first->ResponseFactory();
+      Require(queue.Enqueue(0, first));
+      EXPECT_EQ(queue.RemoveSkippedRequests(), 0u);
+      cancelled->ResponseFactory()->Cancel();
+      Require(queue.Enqueue(0, cancelled));
+      EXPECT_EQ(queue.RemoveSkippedRequests(), 2u);
+      // An override can expire behind the live head without a cancellation.
+      expired->SetTimeoutMicroseconds(1);
+      Require(queue.Enqueue(0, expired));
+      std::this_thread::sleep_for(1ms);
+      EXPECT_EQ(queue.RemoveSkippedRequests(), 3u);
+      EXPECT_EQ(queue.Size(), 1u);
+      factory->Cancel();
+      EXPECT_EQ(queue.RemoveSkippedRequests(), 1u);
+      EXPECT_TRUE(queue.Empty());
+      return;
+    }
+
+    if (mode == "cancel") {
+      // No consumer can take a payload. Cancellation must free a queue slot
+      // even when the request has no timeout and is behind a live request.
+      auto live = request(1);
+      Require(scheduler->Enqueue(live));
+      auto pending = request(2);
+      Require(pending->SetResponseCallback(
+          &allocator, nullptr,
+          [](TRITONSERVER_InferenceResponse* response, uint32_t flags, void*) {
+            EXPECT_EQ(flags, TRITONSERVER_RESPONSE_COMPLETE_FINAL);
+            auto* error = TRITONSERVER_InferenceResponseError(response);
+            ASSERT_NE(error, nullptr);
+            EXPECT_EQ(
+                TRITONSERVER_ErrorCode(error), TRITONSERVER_ERROR_CANCELLED);
+            TRITONSERVER_InferenceResponseDelete(response);
+          },
+          nullptr));
+      pending->SetResponseFactory();
+      Require(pending->SetReleaseCallback(
+          [](TRITONSERVER_InferenceRequest* request, uint32_t flags,
+             void* data) {
+            EXPECT_EQ(flags, TRITONSERVER_REQUEST_RELEASE_ALL);
+            TRITONSERVER_InferenceRequestDelete(request);
+            static_cast<std::promise<void>*>(data)->set_value();
+          },
+          &released));
+      auto factory = pending->ResponseFactory();
+      Require(scheduler->Enqueue(pending));
+      auto next = request(1);
+      ASSERT_FALSE(scheduler->Enqueue(next).IsOk());
+      factory->Cancel();
+      ASSERT_EQ(released.get_future().wait_for(5s), std::future_status::ready);
+      EXPECT_EQ(scheduler->InflightInferenceCount(), 1u);
+      Require(scheduler->Enqueue(next));
+      EXPECT_EQ(scheduler->InflightInferenceCount(), 2u);
+      return;
+    }
 
     auto accepted = request(8);
     Require(scheduler->Enqueue(accepted));
@@ -323,6 +389,16 @@ RunRegression(const std::string& mode)
 TEST(SchedulerRegression, AccountingAfterRejections)
 {
   RunRegression("accounting");
+}
+
+TEST(SchedulerRegression, CancelWhileWaitingForPayloadSlot)
+{
+  RunRegression("cancel");
+}
+
+TEST(SchedulerRegression, CancellationBeforeEnqueueAndTimeoutOverride)
+{
+  RunRegression("sweep");
 }
 
 TEST(SchedulerRegression, BlockingWaitDuringInstanceRemoval)

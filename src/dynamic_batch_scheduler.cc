@@ -483,12 +483,12 @@ DynamicBatchScheduler::WaitForPayloadSlotAvailable(
         model_, model_instance_, queue_.SupportPrefetching(),
         false /* force_non_blocking */, wait_microseconds, stop_token);
     if (!slot_available && !stop_token.stop_requested()) {
-      // Reject and release timeout requests from queue.
+      // Free queue capacity even when no consumer can take a payload.
       std::vector<std::deque<std::unique_ptr<InferenceRequest>>>
           rejected_requests, cancelled_requests;
       {
         std::lock_guard<std::mutex> lock(mu_);
-        queue_.RejectTimeoutRequests();
+        queued_batch_size_ -= queue_.RemoveSkippedRequests();
         queue_.ReleaseSkippedRequests(&rejected_requests, &cancelled_requests);
       }
       FinishRejectedCancelledRequests(
