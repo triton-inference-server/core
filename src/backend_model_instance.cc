@@ -857,16 +857,22 @@ TritonModelInstance::TritonBackendThread::BackendThread()
                  << " at default nice on device " << device_id_ << "...";
 #endif
 
+  const auto rate_limiter = model_->Server()->GetRateLimiter();
+  // RegisterModelInstance() runs before this thread starts, so the queue
+  // exists. The thread owns it so the borrowed pointer passed to
+  // DequeuePayload() stays valid; a null handle makes DequeuePayload() fall
+  // back to its own lookup.
+  const auto payload_queue = rate_limiter->LookupPayloadQueue(model_);
   bool should_exit = false;
   while (!should_exit) {
     std::shared_ptr<Payload> payload;
-    model_->Server()->GetRateLimiter()->DequeuePayload(
-        model_instances_, &payload);
+    rate_limiter->DequeuePayload(
+        model_instances_, &payload, payload_queue.get());
     NVTX_RANGE(nvtx_, "BackendThread " + name_);
     payload->Execute(&should_exit);
     model_instances_.push_back(payload->GetInstance());
     // Release the payload to the RateLimiter
-    model_->Server()->GetRateLimiter()->PayloadRelease(payload);
+    rate_limiter->PayloadRelease(payload);
   }
   LOG_VERBOSE(1) << "Stopping backend thread for " << name_ << "...";
 }

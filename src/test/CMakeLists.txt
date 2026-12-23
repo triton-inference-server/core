@@ -645,6 +645,50 @@ install(
 )
 
 #
+# Unit test for RateLimiter
+#
+add_executable(
+  rate_limiter_test
+  rate_limiter_test.cc
+)
+target_compile_features(rate_limiter_test PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD})
+target_compile_definitions(rate_limiter_test PRIVATE $<TARGET_PROPERTY:triton-core,COMPILE_DEFINITIONS>)
+
+set_target_properties(
+  rate_limiter_test
+  PROPERTIES
+    SKIP_BUILD_RPATH TRUE
+    BUILD_WITH_INSTALL_RPATH TRUE
+    INSTALL_RPATH_USE_LINK_PATH FALSE
+    INSTALL_RPATH ""
+)
+
+target_include_directories(
+  rate_limiter_test
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${GTEST_INCLUDE_DIRS}
+)
+
+target_link_libraries(
+  rate_limiter_test
+  PRIVATE
+    triton-common-error   # from repo-common
+    triton-common-logging # from repo-common
+    proto-library         # from repo-common
+    triton-core-test
+    GTest::gtest
+    GTest::gtest_main
+    protobuf::libprotobuf
+)
+
+install(
+  TARGETS rate_limiter_test
+  RUNTIME DESTINATION bin
+)
+
+#
 # Backend Output Detail Unittest
 #
 add_executable(
