@@ -1,4 +1,4 @@
-// Copyright 2020-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -27,6 +27,7 @@
 #include "scheduler_utils.h"
 
 #include <cassert>
+#include <cstring>
 
 #include "constants.h"
 #include "triton/common/logging.h"
@@ -151,7 +152,7 @@ RequiredEqualInputs::HasEqualInputs(
             return false;
           }
 
-          if (strncmp(d1_buffer, d2_buffer, d1_byte_size) != 0) {
+          if (std::memcmp(d1_buffer, d2_buffer, d1_byte_size) != 0) {
             return false;
           }
         }
