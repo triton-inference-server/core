@@ -1,4 +1,4 @@
-// Copyright 2020-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -25,7 +25,9 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #pragma once
 
+#include <atomic>
 #include <deque>
+#include <memory>
 #include <unordered_map>
 
 #include "cache_manager.h"
@@ -93,10 +95,9 @@ class PriorityQueue {
   // Dequeue the request at the front of the queue.
   Status Dequeue(std::unique_ptr<InferenceRequest>* request);
 
-  // Reject timed-out requests from 'queues_', if queue policy set to reject.
-  // The cursor will be marked as invalid, if a request from the queue pointed
-  // to by the cursor is rejected.
-  void RejectTimeoutRequests();
+  // Remove cancelled and rejected requests while waiting for a payload slot.
+  // Return their combined batch size and invalidate the cursor on removal.
+  size_t RemoveSkippedRequests();
 
   // Retrieve the requests that are either rejected or cancelled.
   void ReleaseSkippedRequests(
@@ -217,9 +218,9 @@ class PriorityQueue {
         size_t idx, size_t* rejected_count, size_t* rejected_batch_size,
         size_t* cancelled_count, size_t* cancelled_batch_size);
 
-    // Move timed-out requests from 'queue_' to 'rejected_queue_', if
-    // 'timeout_action_' is to reject. Return the number of requests rejected.
-    size_t RejectTimeoutRequests();
+    // Move cancelled requests and expired REJECT requests to their
+    // respective release queues. Return their combined batch size.
+    size_t RemoveSkippedRequests(bool check_cancelled);
 
     // Return the rejected requests held by the queue.
     void ReleaseRejectedQueue(
@@ -258,6 +259,8 @@ class PriorityQueue {
     const uint32_t max_queue_size_;
     const bool keep_instantiated_;
 
+    // A lower bound until the next sweep. Dequeue can leave it too early.
+    uint64_t earliest_timeout_ns_{0};
     std::deque<uint64_t> timeout_timestamp_ns_;
     std::deque<std::unique_ptr<InferenceRequest>> queue_;
     std::deque<std::unique_ptr<InferenceRequest>> delayed_queue_;
@@ -285,6 +288,8 @@ class PriorityQueue {
   };
 
   PriorityQueues queues_;
+  const std::shared_ptr<std::atomic<bool>> cancellation_pending_ =
+      std::make_shared<std::atomic<bool>>(false);
   size_t size_;
 
   // Keep track of the priority level that the first request in the queue
