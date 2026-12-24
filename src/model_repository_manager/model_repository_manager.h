@@ -1,4 +1,4 @@
-// Copyright 2018-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2018-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -114,10 +114,15 @@ class ModelRepositoryManager {
         const std::string& model_path, const std::string& model_config_path)
         : mtime_nsec_(mtime_nsec), prev_mtime_ns_(prev_mtime_ns),
           explicitly_load_(true), model_path_(model_path),
-          model_config_path_(model_config_path), is_config_provided_(false)
+          model_config_path_(model_config_path), is_config_provided_(false),
+          is_directory_override_(false)
     {
     }
-    ModelInfo() : explicitly_load_(true), is_config_provided_(false) {}
+    ModelInfo()
+        : explicitly_load_(true), is_config_provided_(false),
+          is_directory_override_(false)
+    {
+    }
     ModelTimestamp mtime_nsec_;
     ModelTimestamp prev_mtime_ns_;
     bool explicitly_load_;
@@ -129,6 +134,8 @@ class ModelRepositoryManager {
     // the agent model life cycle is handled properly.
     std::shared_ptr<TritonRepoAgentModelList> agent_model_list_;
     bool is_config_provided_;
+    // Whether the model was loaded from override files instead of a repository.
+    bool is_directory_override_;
   };
 
   // Map from model name to information about the model.
@@ -577,6 +584,8 @@ class ModelRepositoryManager {
   /// the current model info, it is caller's responsibility to do so.
   /// \param models The map from models to be polled to their associated
   /// parameters.
+  /// \param composing_models Whether 'models' are polled because an ensemble
+  /// uses them, rather than requested directly.
   /// \param added The names of the models added to the repository.
   /// \param deleted The names of the models removed from the repository.
   /// \param modified The names of the models remaining in the
@@ -592,8 +601,8 @@ class ModelRepositoryManager {
   Status Poll(
       const std::unordered_map<
           std::string, std::vector<const InferenceParameter*>>& models,
-      std::set<ModelIdentifier>* added, std::set<ModelIdentifier>* deleted,
-      std::set<ModelIdentifier>* modified,
+      const bool composing_models, std::set<ModelIdentifier>* added,
+      std::set<ModelIdentifier>* deleted, std::set<ModelIdentifier>* modified,
       std::set<ModelIdentifier>* unmodified, ModelInfoMap* updated_infos,
       bool* all_models_polled);
 
