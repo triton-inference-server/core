@@ -24,6 +24,8 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <google/protobuf/text_format.h>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -36,7 +38,9 @@
 #include <vector>
 
 #include "dynamic_batch_scheduler.h"
+#include "ensemble_scheduler/ensemble_model.h"
 #include "gtest/gtest.h"
+#include "metrics.h"
 #include "server.h"
 
 extern "C" bool SchedulerTestWaitForBatchIncludes(
@@ -354,5 +358,45 @@ TEST(SchedulerRegression, PrefetchLookupAfterModelRemoval)
 {
   RunRegression("prefetch-lookup");
 }
+
+#if defined(TRITON_ENABLE_ENSEMBLE) && defined(TRITON_ENABLE_METRICS)
+TEST(SchedulerRegression, EnsembleMetricsUseModelVersion)
+{
+  Metrics::EnableMetrics();
+
+  inference::ModelConfig config;
+  Require(
+      google::protobuf::TextFormat::ParseFromString(
+          R"pb(
+            name: "ensemble_test"
+            platform: "ensemble"
+            version_policy { latest { num_versions: 1 } }
+            input { name: "IN" data_type: TYPE_FP32 dims: 1 }
+            output { name: "OUT" data_type: TYPE_FP32 dims: 1 }
+            ensemble_scheduling {
+              step {
+                model_name: "scheduler_test"
+                model_version: -1
+                input_map { key: "INPUT" value: "IN" }
+                output_map { key: "OUTPUT" value: "OUT" }
+              }
+            }
+          )pb",
+          &config),
+      "Failed to parse the ensemble config");
+
+  InferenceServer server;
+  std::unique_ptr<Model> model;
+  Require(EnsembleModel::Create(
+      &server, "", ModelIdentifier("", "ensemble_test"), 3, config, true, 0,
+      &model));
+
+  const std::string metrics = Metrics::SerializedMetrics();
+  EXPECT_NE(
+      metrics.find("model=\"ensemble_test\",version=\"3\""), std::string::npos);
+  EXPECT_EQ(
+      metrics.find("model=\"ensemble_test\",version=\"1\""), std::string::npos);
+}
+#endif  // TRITON_ENABLE_ENSEMBLE && TRITON_ENABLE_METRICS
 
 }  // namespace

@@ -1626,10 +1626,11 @@ Status
 EnsembleScheduler::Create(
     InferenceStatsAggregator* const stats_aggregator,
     InferenceServer* const server, const ModelIdentifier& model_id,
-    const inference::ModelConfig& config, std::unique_ptr<Scheduler>* scheduler)
+    const int64_t model_version, const inference::ModelConfig& config,
+    std::unique_ptr<Scheduler>* scheduler)
 {
-  scheduler->reset(
-      new EnsembleScheduler(stats_aggregator, server, model_id, config));
+  scheduler->reset(new EnsembleScheduler(
+      stats_aggregator, server, model_id, model_version, config));
   return Status::Success;
 }
 
@@ -1697,7 +1698,7 @@ EnsembleScheduler::Enqueue(std::unique_ptr<InferenceRequest>& request)
 EnsembleScheduler::EnsembleScheduler(
     InferenceStatsAggregator* const stats_aggregator,
     InferenceServer* const server, const ModelIdentifier& model_id,
-    const inference::ModelConfig& config)
+    const int64_t model_version, const inference::ModelConfig& config)
     : stats_aggregator_(stats_aggregator), is_(server), stream_(nullptr),
       inflight_count_(0)
 {
@@ -1715,7 +1716,7 @@ EnsembleScheduler::EnsembleScheduler(
   if (Metrics::Enabled()) {
     // Ensemble scheduler doesn't currently support response cache at top level.
     MetricModelReporter::Create(
-        model_id, 1 /* model_version */, METRIC_REPORTER_ID_CPU,
+        model_id, model_version, METRIC_REPORTER_ID_CPU,
         false /* response_cache_enabled */, config.metric_tags(),
         config.model_metrics(), &metric_reporter_);
   }

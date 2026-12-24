@@ -140,7 +140,7 @@ class EnsembleScheduler : public Scheduler {
   static Status Create(
       InferenceStatsAggregator* const stats_aggregator,
       InferenceServer* const server, const ModelIdentifier& model_id,
-      const inference::ModelConfig& config,
+      const int64_t model_version, const inference::ModelConfig& config,
       std::unique_ptr<Scheduler>* scheduler);
 
   ~EnsembleScheduler();
@@ -161,7 +161,7 @@ class EnsembleScheduler : public Scheduler {
   EnsembleScheduler(
       InferenceStatsAggregator* const stats_aggregator,
       InferenceServer* const server, const ModelIdentifier& model_id,
-      const inference::ModelConfig& config);
+      const int64_t model_version, const inference::ModelConfig& config);
 
   void CacheLookUp(
       std::unique_ptr<InferenceRequest>& request,
