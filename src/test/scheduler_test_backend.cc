@@ -27,6 +27,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <string>
+#include <thread>
 
 #include "triton/core/tritonbackend.h"
 
@@ -34,6 +36,7 @@ namespace {
 std::mutex batch_mu;
 std::condition_variable batch_cv;
 size_t batch_includes = 0;
+bool slow_model_loading = false;
 }  // namespace
 
 extern "C" bool
@@ -43,6 +46,35 @@ SchedulerTestWaitForBatchIncludes(size_t count, uint32_t timeout_ms)
   return batch_cv.wait_for(
       lock, std::chrono::milliseconds(timeout_ms),
       [count]() { return batch_includes >= count; });
+}
+
+extern "C" bool
+SchedulerTestWaitForSlowModel(uint32_t timeout_ms)
+{
+  std::unique_lock<std::mutex> lock(batch_mu);
+  const bool loading = batch_cv.wait_for(
+      lock, std::chrono::milliseconds(timeout_ms),
+      []() { return slow_model_loading; });
+  slow_model_loading = false;
+  return loading;
+}
+
+// Takes a while for the model named "slow", so tests can act during its load.
+extern "C" TRITONSERVER_Error*
+TRITONBACKEND_ModelInitialize(TRITONBACKEND_Model* model)
+{
+  const char* name;
+  auto* err = TRITONBACKEND_ModelName(model, &name);
+  if ((err != nullptr) || (std::string(name) != "slow")) {
+    return err;
+  }
+  {
+    std::lock_guard<std::mutex> lock(batch_mu);
+    slow_model_loading = true;
+  }
+  batch_cv.notify_all();
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  return nullptr;
 }
 
 extern "C" TRITONSERVER_Error*

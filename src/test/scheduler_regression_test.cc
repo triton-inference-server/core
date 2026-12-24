@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -41,6 +42,7 @@
 
 extern "C" bool SchedulerTestWaitForBatchIncludes(
     size_t count, uint32_t timeout_ms);
+extern "C" bool SchedulerTestWaitForSlowModel(uint32_t timeout_ms);
 
 namespace {
 
@@ -61,26 +63,34 @@ Require(const Status& status)
   Require(status.IsOk(), status.Message());
 }
 
-void
-RunRegression(const std::string& mode)
+triton::common::BackendCmdlineConfigMap
+InitServer(InferenceServer* server, const std::string& repository)
 {
   const std::filesystem::path models(SCHEDULER_TEST_MODEL_REPOSITORY);
-  InferenceServer server;
-  server.SetModelRepositoryPaths({(models / "empty").string()});
-  server.SetModelControlMode(ModelControlMode::MODE_EXPLICIT);
-  server.SetPinnedMemoryPoolByteSize(0);
-  server.SetRateLimiterMode(RateLimitMode::RL_OFF);
-  server.SetEnablePeerAccess(false);
-  server.SetResponseCacheEnabled(false);
-  server.SetRepoAgentDir((models / "empty").string());
-  server.SetCacheDir((models / "empty").string());
+  server->SetModelRepositoryPaths({repository});
+  server->SetModelControlMode(ModelControlMode::MODE_EXPLICIT);
+  server->SetPinnedMemoryPoolByteSize(0);
+  server->SetRateLimiterMode(RateLimitMode::RL_OFF);
+  server->SetEnablePeerAccess(false);
+  server->SetResponseCacheEnabled(false);
+  server->SetRepoAgentDir((models / "empty").string());
+  server->SetCacheDir((models / "empty").string());
   const triton::common::BackendCmdlineConfigMap backend_config{
       {"",
        {{"backend-directory", models.string()},
         {"auto-complete-config", "false"},
         {"min-compute-capability", "0"}}}};
-  server.SetBackendCmdlineConfig(backend_config);
-  Require(server.Init());
+  server->SetBackendCmdlineConfig(backend_config);
+  Require(server->Init());
+  return backend_config;
+}
+
+void
+RunRegression(const std::string& mode)
+{
+  const std::filesystem::path models(SCHEDULER_TEST_MODEL_REPOSITORY);
+  InferenceServer server;
+  const auto backend_config = InitServer(&server, (models / "empty").string());
 
   inference::ModelConfig config;
   config.set_name("scheduler_test");
@@ -354,5 +364,91 @@ TEST(SchedulerRegression, PrefetchLookupAfterModelRemoval)
 {
   RunRegression("prefetch-lookup");
 }
+
+#ifdef TRITON_ENABLE_ENSEMBLE
+const std::string kTensors = R"(
+    "input": [{"name": "INPUT", "data_type": "TYPE_FP32", "dims": ["1"]}],
+    "output": [{"name": "OUTPUT", "data_type": "TYPE_FP32", "dims": ["1"]}],
+    "version_policy": {"latest": {"num_versions": 1}},)";
+
+const std::string kModelConfig = "{" + kTensors + R"(
+    "backend": "scheduler_test", "instance_group": [{"kind": "KIND_CPU"}]})";
+
+std::string
+EnsembleConfig(const std::string& step)
+{
+  return "{" + kTensors + R"("platform": "ensemble", "ensemble_scheduling": {
+      "step": [{"model_name": ")" +
+         step + R"(", "model_version": "-1",
+        "input_map": {"INPUT": "INPUT"},
+        "output_map": {"OUTPUT": "OUTPUT"}}]}})";
+}
+
+Status
+LoadFromFiles(
+    InferenceServer* server, const std::string& name, const std::string& config)
+{
+  const InferenceParameter config_param("config", config.c_str());
+  const InferenceParameter file_param("file:1/placeholder", "x", 1);
+  return server->LoadModel({{name, {&config_param, &file_param}}});
+}
+
+TEST(ModelRepositoryRegression, EnsembleOfModelLoadedFromFiles)
+{
+  InferenceServer server;
+  InitServer(&server, std::string(SCHEDULER_TEST_MODEL_REPOSITORY) + "/empty");
+
+  Require(LoadFromFiles(&server, "model", kModelConfig));
+  const auto status =
+      LoadFromFiles(&server, "ensemble", EnsembleConfig("model"));
+  EXPECT_TRUE(status.IsOk()) << status.Message();
+
+  // The model is still not in the repository when it is requested directly.
+  EXPECT_FALSE(server.LoadModel({{"model", {}}}).IsOk());
+  // Neither loaded nor in the repository.
+  EXPECT_FALSE(
+      LoadFromFiles(&server, "broken", EnsembleConfig("missing")).IsOk());
+  Require(server.Stop());
+}
+
+TEST(ModelRepositoryRegression, EnsembleOfModelStillLoadingFromFiles)
+{
+  InferenceServer server;
+  InitServer(&server, std::string(SCHEDULER_TEST_MODEL_REPOSITORY) + "/empty");
+
+  auto model = std::async(std::launch::async, [&]() {
+    return LoadFromFiles(&server, "slow", kModelConfig);
+  });
+  EXPECT_TRUE(SchedulerTestWaitForSlowModel(5000));
+  const auto status =
+      LoadFromFiles(&server, "ensemble", EnsembleConfig("slow"));
+  EXPECT_TRUE(status.IsOk()) << status.Message();
+  EXPECT_TRUE(model.get().IsOk());
+  Require(server.Stop());
+}
+
+TEST(ModelRepositoryRegression, NestedEnsembleOfModelRemovedFromRepository)
+{
+  std::string repository =
+      (std::filesystem::temp_directory_path() / "triton_XXXXXX").string();
+  Require(mkdtemp(repository.data()) != nullptr, "Failed to create repository");
+  const auto model = std::filesystem::path(repository) / "model";
+  std::filesystem::create_directories(model / "1");
+  std::ofstream(model / "config.pbtxt") << R"(
+      backend: "scheduler_test"
+      input { name: "INPUT" data_type: TYPE_FP32 dims: 1 }
+      output { name: "OUTPUT" data_type: TYPE_FP32 dims: 1 }
+      instance_group { kind: KIND_CPU })";
+
+  InferenceServer server;
+  InitServer(&server, repository);
+  EXPECT_TRUE(LoadFromFiles(&server, "inner", EnsembleConfig("model")).IsOk());
+  EXPECT_TRUE(LoadFromFiles(&server, "outer", EnsembleConfig("inner")).IsOk());
+
+  std::filesystem::remove_all(repository);
+  EXPECT_FALSE(LoadFromFiles(&server, "outer", EnsembleConfig("inner")).IsOk());
+  Require(server.Stop());
+}
+#endif  // TRITON_ENABLE_ENSEMBLE
 
 }  // namespace

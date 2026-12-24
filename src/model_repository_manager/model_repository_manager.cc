@@ -678,8 +678,8 @@ ModelRepositoryManager::PollAndUpdateInternal(bool* all_models_polled)
   std::unordered_map<std::string, std::vector<const InferenceParameter*>>
       model_names;
   RETURN_IF_ERROR(Poll(
-      model_names, &added, &deleted, &modified, &unmodified, &new_infos,
-      all_models_polled));
+      model_names, false /* composing_models */, &added, &deleted, &modified,
+      &unmodified, &new_infos, all_models_polled));
 
   // Anything in 'infos_' that is not in "added", "modified", or
   // "unmodified" is deleted.
@@ -1060,8 +1060,8 @@ ModelRepositoryManager::PollModels(
   while (!current_models.empty()) {
     bool polled = true;
     RETURN_IF_ERROR(Poll(
-        current_models, added, deleted, modified, unmodified, &new_infos,
-        &polled));
+        current_models, !checked_models.empty() /* composing_models */, added,
+        deleted, modified, unmodified, &new_infos, &polled));
     *all_models_polled &= polled;
 
     // A polling chain is needed if the polled model is ensemble, so that all
@@ -1324,9 +1324,10 @@ Status
 ModelRepositoryManager::Poll(
     const std::unordered_map<
         std::string, std::vector<const InferenceParameter*>>& models,
-    std::set<ModelIdentifier>* added, std::set<ModelIdentifier>* deleted,
-    std::set<ModelIdentifier>* modified, std::set<ModelIdentifier>* unmodified,
-    ModelInfoMap* updated_infos, bool* all_models_polled)
+    const bool composing_models, std::set<ModelIdentifier>* added,
+    std::set<ModelIdentifier>* deleted, std::set<ModelIdentifier>* modified,
+    std::set<ModelIdentifier>* unmodified, ModelInfoMap* updated_infos,
+    bool* all_models_polled)
 {
   *all_models_polled = true;
   // empty path is the special case to indicate the model should be loaded
@@ -1460,6 +1461,17 @@ ModelRepositoryManager::Poll(
       // For an explicitly specified model that does not exist, we do not mark
       // it as deleted, we simply mark that we could not poll all models.
       if (!exists) {
+        // A composing model loaded from override files is not expected to be in
+        // a repository, so keep using the loaded one.
+        const ModelIdentifier model_id("", model.first);
+        const auto& iitr = infos_.Find(model_id);
+        if (composing_models && (iitr != infos_.end()) &&
+            iitr->second->is_directory_override_) {
+          updated_infos->Emplace(
+              model_id, std::make_unique<ModelInfo>(*iitr->second));
+          unmodified->insert(model_id);
+          continue;
+        }
         *all_models_polled = false;
         LOG_ERROR << "failed to poll model '" << model.first
                   << "': model not found in any model repository.";
@@ -1575,6 +1587,7 @@ ModelRepositoryManager::InitializeModelInfo(
     // the override while the local files may still be unchanged.
     linfo->mtime_nsec_ = ModelTimestamp();
     linfo->model_path_ = location;
+    linfo->is_directory_override_ = true;
     linfo->model_config_path_ = JoinPath({location, kModelConfigPbTxt});
     linfo->agent_model_list_.reset(new TritonRepoAgentModelList());
     linfo->agent_model_list_->AddAgentModel(std::move(localize_agent_model));
