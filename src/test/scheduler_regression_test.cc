@@ -365,7 +365,10 @@ TEST(ServerOptionsRegression, ModelLoadIsNotRetriedByDefault)
   SchedulerTestFailNextInstance();
   auto* error =
       TRITONSERVER_ServerLoadModelWithParameters(server, "model", params, 2);
-  EXPECT_NE(error, nullptr) << "The model load was retried";
+  const std::string message =
+      (error == nullptr) ? "" : TRITONSERVER_ErrorMessage(error);
+  EXPECT_NE(message.find("test failure"), std::string::npos)
+      << "The model load was retried or failed for another reason: " << message;
   TRITONSERVER_ErrorDelete(error);
   for (const auto* param : params) {
     TRITONSERVER_ParameterDelete(const_cast<TRITONSERVER_Parameter*>(param));
