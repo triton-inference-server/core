@@ -345,6 +345,74 @@ TEST(SchedulerRegression, LookupDuringInstanceChanges)
   RunRegression("lookup");
 }
 
+void
+LoadModelWithWarmup(const std::string& id_type)
+{
+  auto check = [](TRITONSERVER_Error* error) {
+    const std::string message =
+        (error == nullptr) ? "" : TRITONSERVER_ErrorMessage(error);
+    TRITONSERVER_ErrorDelete(error);
+    Require(message.empty(), message);
+  };
+  const std::string models(SCHEDULER_TEST_MODEL_REPOSITORY);
+  TRITONSERVER_ServerOptions* options;
+  check(TRITONSERVER_ServerOptionsNew(&options));
+  check(TRITONSERVER_ServerOptionsSetModelRepositoryPath(
+      options, (models + "/empty").c_str()));
+  check(TRITONSERVER_ServerOptionsSetModelControlMode(
+      options, TRITONSERVER_MODEL_CONTROL_EXPLICIT));
+  check(TRITONSERVER_ServerOptionsSetBackendDirectory(options, models.c_str()));
+  check(TRITONSERVER_ServerOptionsSetModelLoadRetryCount(options, 0));
+  TRITONSERVER_Server* server;
+  check(TRITONSERVER_ServerNew(&server, options));
+  check(TRITONSERVER_ServerOptionsDelete(options));
+
+  const std::string config = R"({
+      "backend": "scheduler_test", "instance_group": [{"kind": "KIND_CPU"}],
+      "input": [{"name": "INPUT", "data_type": "TYPE_FP32", "dims": ["1"]}],
+      "output": [{"name": "OUTPUT", "data_type": "TYPE_FP32", "dims": ["1"]}],
+      "version_policy": {"latest": {"num_versions": 1}},
+      "sequence_batching": {"control_input": [{"name": "CORRID", "control": [
+          {"kind": "CONTROL_SEQUENCE_CORRID", "data_type": ")" +
+                             id_type + R"("}]}]},
+      "model_warmup": [{"name": "sample", "batch_size": 1, "inputs": {
+          "INPUT": {"data_type": "TYPE_FP32", "dims": ["1"], "zero_data": true},
+          "CORRID": {"data_type": ")" +
+                             id_type + R"(", "dims": ["1"], "zero_data": true}
+      }}, {"name": "no data", "batch_size": 1, "inputs": {
+          "INPUT": {"data_type": "TYPE_FP32", "dims": ["1"]}}}]})";
+  const TRITONSERVER_Parameter* params[] = {
+      TRITONSERVER_ParameterNew(
+          "config", TRITONSERVER_PARAMETER_STRING, config.c_str()),
+      TRITONSERVER_ParameterBytesNew("file:1/placeholder", "x", 1)};
+  auto* error =
+      TRITONSERVER_ServerLoadModelWithParameters(server, "model", params, 2);
+  // The first sample must be accepted, so the load gets to the second one and
+  // fails before a backend thread is started.
+  const std::string message =
+      (error == nullptr) ? "" : TRITONSERVER_ErrorMessage(error);
+  EXPECT_NE(
+      message.find("expects input 'INPUT' to have input_data_type set"),
+      std::string::npos)
+      << message;
+  TRITONSERVER_ErrorDelete(error);
+  for (const auto* param : params) {
+    TRITONSERVER_ParameterDelete(const_cast<TRITONSERVER_Parameter*>(param));
+  }
+  check(TRITONSERVER_ServerStop(server));
+  check(TRITONSERVER_ServerDelete(server));
+}
+
+TEST(SchedulerRegression, WarmupWithIntegerCorrelationId)
+{
+  LoadModelWithWarmup("TYPE_UINT64");
+}
+
+TEST(SchedulerRegression, WarmupWithStringCorrelationId)
+{
+  LoadModelWithWarmup("TYPE_STRING");
+}
+
 TEST(SchedulerRegression, PrefetchWaitDuringModelRemoval)
 {
   RunRegression("prefetch-removal");

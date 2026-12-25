@@ -39,6 +39,7 @@
 #include "infer_stats.h"
 #include "metrics.h"
 #include "model_config.pb.h"
+#include "model_config_utils.h"
 #include "numa_utils.h"
 #include "server.h"
 #include "shared_library.h"
@@ -357,6 +358,14 @@ Status
 TritonModelInstance::GenerateWarmupData()
 {
   warmup_samples_.clear();
+
+  std::string correlation_id_name;
+  auto correlation_id_datatype = inference::DataType::TYPE_INVALID;
+  RETURN_IF_ERROR(GetTypedSequenceControlProperties(
+      model_->Config().sequence_batching(), model_->Name(),
+      inference::ModelSequenceBatching::Control::CONTROL_SEQUENCE_CORRID,
+      false /* required */, &correlation_id_name, &correlation_id_datatype));
+
   for (const auto& warmup_setting : model_->Config().model_warmup()) {
     if (warmup_setting.batch_size() == 0) {
       LOG_VERBOSE(1) << "Skipping batch 0 warmup sample '"
@@ -434,6 +443,11 @@ TritonModelInstance::GenerateWarmupData()
       warmup_data.requests_.emplace_back(
           new InferenceRequest(model_, model_->Version()));
       auto& lrequest = warmup_data.requests_.back();
+      // The correlation ID is an integer by default, which is rejected if the
+      // model expects a string.
+      if (correlation_id_datatype == inference::DataType::TYPE_STRING) {
+        lrequest->SetCorrelationId(InferenceRequest::SequenceId(""));
+      }
 
       // Second pass to prepare original inputs.
       std::vector<std::shared_ptr<InferenceRequest::Input>> input_sps;
