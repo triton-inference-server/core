@@ -38,7 +38,9 @@
 #include "dynamic_batch_scheduler.h"
 #include "gtest/gtest.h"
 #include "server.h"
+#include "triton/core/tritonserver.h"
 
+extern "C" void SchedulerTestFailNextInstance();
 extern "C" bool SchedulerTestWaitForBatchIncludes(
     size_t count, uint32_t timeout_ms);
 
@@ -318,6 +320,58 @@ RunRegression(const std::string& mode)
     EXPECT_FALSE(
         limiter->PayloadSlotAvailable(model.get(), extra.get(), false, true));
   }
+}
+
+void
+Require(TRITONSERVER_Error* error)
+{
+  Require(
+      error == nullptr,
+      (error == nullptr) ? "" : TRITONSERVER_ErrorMessage(error));
+}
+
+TEST(ServerOptionsRegression, ModelLoadIsNotRetriedByDefault)
+{
+  // Leave used memory of different sizes for the options to be allocated in.
+  {
+    std::vector<std::string> used;
+    for (size_t size = 64; size <= 4096; size += 16) {
+      used.emplace_back(size, 'x');
+    }
+  }
+  const std::string models(SCHEDULER_TEST_MODEL_REPOSITORY);
+  TRITONSERVER_ServerOptions* options;
+  Require(TRITONSERVER_ServerOptionsNew(&options));
+  Require(TRITONSERVER_ServerOptionsSetModelRepositoryPath(
+      options, (models + "/empty").c_str()));
+  Require(TRITONSERVER_ServerOptionsSetModelControlMode(
+      options, TRITONSERVER_MODEL_CONTROL_EXPLICIT));
+  Require(
+      TRITONSERVER_ServerOptionsSetBackendDirectory(options, models.c_str()));
+  TRITONSERVER_Server* server;
+  Require(TRITONSERVER_ServerNew(&server, options));
+  Require(TRITONSERVER_ServerOptionsDelete(options));
+
+  const std::string config = R"({
+      "backend": "scheduler_test", "instance_group": [{"kind": "KIND_CPU"}],
+      "input": [{"name": "INPUT", "data_type": "TYPE_FP32", "dims": ["1"]}],
+      "output": [{"name": "OUTPUT", "data_type": "TYPE_FP32", "dims": ["1"]}],
+      "version_policy": {"latest": {"num_versions": 1}}})";
+  const TRITONSERVER_Parameter* params[] = {
+      TRITONSERVER_ParameterNew(
+          "config", TRITONSERVER_PARAMETER_STRING, config.c_str()),
+      TRITONSERVER_ParameterBytesNew("file:1/placeholder", "x", 1)};
+  // The first attempt fails, so this only succeeds if it is retried.
+  SchedulerTestFailNextInstance();
+  auto* error =
+      TRITONSERVER_ServerLoadModelWithParameters(server, "model", params, 2);
+  EXPECT_NE(error, nullptr) << "The model load was retried";
+  TRITONSERVER_ErrorDelete(error);
+  for (const auto* param : params) {
+    TRITONSERVER_ParameterDelete(const_cast<TRITONSERVER_Parameter*>(param));
+  }
+  Require(TRITONSERVER_ServerStop(server));
+  Require(TRITONSERVER_ServerDelete(server));
 }
 
 TEST(SchedulerRegression, AccountingAfterRejections)

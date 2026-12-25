@@ -24,6 +24,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -31,6 +32,7 @@
 #include "triton/core/tritonbackend.h"
 
 namespace {
+std::atomic<bool> fail_next_instance{false};
 std::mutex batch_mu;
 std::condition_variable batch_cv;
 size_t batch_includes = 0;
@@ -92,5 +94,20 @@ extern "C" TRITONSERVER_Error*
 TRITONBACKEND_ModelInstanceExecute(
     TRITONBACKEND_ModelInstance*, TRITONBACKEND_Request**, const uint32_t)
 {
+  return nullptr;
+}
+
+extern "C" void
+SchedulerTestFailNextInstance()
+{
+  fail_next_instance = true;
+}
+
+extern "C" TRITONSERVER_Error*
+TRITONBACKEND_ModelInstanceInitialize(TRITONBACKEND_ModelInstance*)
+{
+  if (fail_next_instance.exchange(false)) {
+    return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, "test failure");
+  }
   return nullptr;
 }

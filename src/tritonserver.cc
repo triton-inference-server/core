@@ -409,7 +409,8 @@ TritonServerOptions::TritonServerOptions()
       metrics_(true), gpu_metrics_(true), cpu_metrics_(true),
       metrics_interval_(2000), exit_timeout_(30),
       pinned_memory_pool_size_(1 << 28), buffer_manager_thread_count_(0),
-      model_load_thread_count_(4), enable_model_namespacing_(false),
+      model_load_thread_count_(4), model_load_retry_count_(0),
+      enable_model_namespacing_(false), enable_peer_access_(true),
 #ifdef TRITON_ENABLE_GPU
       min_compute_capability_(TRITON_MIN_COMPUTE_CAPABILITY),
 #else
