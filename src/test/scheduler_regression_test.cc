@@ -370,6 +370,14 @@ TEST(ServerOptionsRegression, ModelLoadIsNotRetriedByDefault)
   EXPECT_NE(message.find("test failure"), std::string::npos)
       << "The model load was retried or failed for another reason: " << message;
   TRITONSERVER_ErrorDelete(error);
+  // Only the first attempt fails, so the same request works now.
+  error =
+      TRITONSERVER_ServerLoadModelWithParameters(server, "model", params, 2);
+  EXPECT_EQ(error, nullptr) << TRITONSERVER_ErrorMessage(error);
+  TRITONSERVER_ErrorDelete(error);
+  bool ready = false;
+  Require(TRITONSERVER_ServerModelIsReady(server, "model", 1, &ready));
+  EXPECT_TRUE(ready);
   for (const auto* param : params) {
     TRITONSERVER_ParameterDelete(const_cast<TRITONSERVER_Parameter*>(param));
   }
